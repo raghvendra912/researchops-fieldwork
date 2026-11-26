@@ -6,12 +6,8 @@ import type { Project, ProjectStatus } from "../../src/features/projects/project
 import { useAuth } from "../../src/features/auth/AuthProvider";
 import { apiRequest } from "../../src/lib/api";
 import Link from "./NavigationLink";
-import { ProjectAccessEditor } from "./ProjectAccessEditor";
-import { ProjectEligibilityEditor } from "./ProjectEligibilityEditor";
 import { ProjectMarketsEditor } from "./ProjectMarketsEditor";
 import { ProjectOwnershipEditor } from "./ProjectOwnershipEditor";
-import { ProjectQuotaCellsEditor } from "./ProjectQuotaCellsEditor";
-import { ProjectResponseVariablesEditor } from "./ProjectResponseVariablesEditor";
 import { ProjectScreeningQuestionsEditor } from "./ProjectScreeningQuestionsEditor";
 import { ProjectSuppliersEditor } from "./ProjectSuppliersEditor";
 import { ProjectSurveySetupEditor } from "./ProjectSurveySetupEditor";
@@ -26,9 +22,11 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const { configured, session } = useAuth();
   const [project, setProject] = useState<Project>(fallback);
   const [activeTab, setActiveTab] = useState<"details" | "security">("details");
-  const [activeTool, setActiveTool] = useState<"overview" | "suppliers" | "ownership" | "markets" | "survey" | "variables" | "eligibility" | "quotas" | "access">("overview");
+  const [activeTool, setActiveTool] = useState<"overview" | "suppliers" | "ownership" | "markets" | "survey">("suppliers");
+  const [geoDraft, setGeoDraft] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false); const [refreshing, setRefreshing] = useState(false); const [loaded, setLoaded] = useState(!configured); const [canOperate, setCanOperate] = useState(!configured); const [message, setMessage] = useState(""); const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const token = session?.access_token;
+  const geoEnabled = geoDraft ?? project.geoSecurityEnabled ?? false;
 
   const loadProject = useCallback(async () => {
     if (configured && !token) return; setRefreshing(true);
@@ -39,9 +37,28 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
 
   useEffect(() => { const timer = window.setTimeout(() => void loadProject(), 0); return () => window.clearTimeout(timer); }, [loadProject]);
 
+  async function saveGeoSecurity() {
+    setBusy(true);
+    setMessage("");
+    try {
+      const response = await apiRequest<{ data: { enabled: boolean } }>(`/api/projects/${encodeURIComponent(project.id)}/geo-security`, {
+        method: "PUT",
+        headers: token ? { authorization: `Bearer ${token}` } : undefined,
+        body: JSON.stringify({ enabled: geoEnabled }),
+      });
+      setProject((current) => ({ ...current, geoSecurityEnabled: response.data.enabled }));
+      setGeoDraft(null);
+      setMessage("Project country lock saved.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "The project country lock could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const payload = Object.fromEntries(new FormData(event.currentTarget).entries()); setBusy(true); setMessage("");
-    try { await apiRequest(`/api/projects/${encodeURIComponent(project.id)}`, { method: "PATCH", headers: token ? { authorization: `Bearer ${token}` } : undefined, body: JSON.stringify(payload) }); setProject((current) => ({ ...current, name: String(payload.projectName), clientPo: String(payload.clientPo), type: String(payload.type), category: String(payload.category), cpi: Number(payload.clientCpi), quota: Number(payload.quota), endDate: String(payload.endDate) })); setMessage("Project details saved."); }
+    try { await apiRequest(`/api/projects/${encodeURIComponent(project.id)}`, { method: "PATCH", headers: token ? { authorization: `Bearer ${token}` } : undefined, body: JSON.stringify(payload) }); setProject((current) => ({ ...current, name: String(payload.projectName), clientPo: String(payload.clientPo), type: String(payload.type), category: String(payload.category), cpi: Number(payload.clientCpi), quota: Number(payload.quota), endDate: String(payload.endDate) })); if (configured) await loadProject(); setMessage("Project details saved."); }
     catch (error) { setMessage(error instanceof Error ? error.message : "Project details could not be saved."); }
     finally { setBusy(false); }
   }
@@ -68,21 +85,17 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
       <SectionTitle>AI Pre-Screening Questions:</SectionTitle><ProjectScreeningQuestionsEditor projectId={project.id} configured={configured} token={token} canOperate={canOperate} />
     </div>
     <div hidden={activeTab !== "security"}>
-      <SectionTitle>Survey URLs:</SectionTitle><div className="survey-reference-grid three-row"><StaticField label="Live Survey URL" value={project.surveyUrl || "Not configured"} /><StaticField label="Test Survey URL" value={project.testSurveyUrl || "Not configured"} /><StaticField label="Geo Security" value={project.geoSecurityEnabled ? "ON" : "OFF"} /></div>
-      <SectionTitle>Project Security:</SectionTitle><div className="survey-reference-grid three-row"><StaticField label="Campaign Banner" value={project.campaignBanner ?? "HIDE"} />{Object.entries(securityLabels).map(([key, label]) => <StaticField key={key} label={label} value={project.securityControls?.[key] ? "ON" : "OFF"} />)}</div>
+      <SectionTitle>Survey URLs:</SectionTitle><div className="survey-reference-grid three-row"><StaticField label="Live Survey URL" value={project.surveyUrl || "Not configured"} /><StaticField label="Test Survey URL" value={project.testSurveyUrl || "Not configured"} /></div>
+      <SectionTitle>Project Security:</SectionTitle><div className="field"><label><input type="checkbox" checked={geoEnabled} disabled={!canOperate || busy} onChange={(event) => setGeoDraft(event.target.checked)} /> Geo security country lock</label><span className="panel-note">Allows live and test traffic from the project market countries. Out-of-market and unverified locations are terminated at entry.</span></div>{canOperate ? <div className="survey-reference-actions"><button className="button primary" type="button" disabled={busy || geoEnabled === (project.geoSecurityEnabled ?? false)} onClick={() => void saveGeoSecurity()}>Save country lock</button></div> : null}<div className="survey-reference-grid three-row"><StaticField label="Campaign Banner" value={project.campaignBanner ?? "HIDE"} />{Object.entries(securityLabels).map(([key, label]) => <StaticField key={key} label={label} value={project.securityControls?.[key] ? "ON" : "OFF"} />)}</div>
     </div>
-    {canOperate ? <div className="survey-reference-actions"><button className="button primary" disabled={busy} type="submit">{busy ? "Saving…" : "Save Project Details"}</button></div> : null}
+    {canOperate && activeTab === "details" ? <div className="survey-reference-actions"><button className="button primary" disabled={busy} type="submit">{busy ? "Saving…" : "Save Project Details"}</button></div> : null}
   </form></section>
-  <section className="panel" style={{ marginTop: 10 }}><div className="panel-head"><div><h2 className="panel-title">Advanced tools</h2><span className="panel-note">Choose one workspace tool. Other tools remain saved and available.</span></div><div className="field"><label htmlFor="project-detail-tool">Tool</label><select className="control" id="project-detail-tool" value={activeTool} onChange={(event) => setActiveTool(event.target.value as typeof activeTool)}><option value="overview">Overview & metrics</option><option value="suppliers">Suppliers</option><option value="ownership">Ownership</option><option value="markets">Markets</option><option value="survey">Survey setup</option><option value="variables">Response variables</option><option value="eligibility">Eligibility</option><option value="quotas">Quota cells</option><option value="access">Project access</option></select></div></div></section>
-  {activeTool === "overview" ? <><section className="panel project-outcomes" style={{ marginTop: 10 }}><div className="panel-head"><div><h2 className="panel-title">Live outcome breakdown</h2><span className="panel-note">IR = CO / (CO + TE) · Conversion = CO / RC · use Refresh for the latest totals</span></div><Link className="button small ghost" href={`/respondents?project=${encodeURIComponent(project.id)}`}>Respondent ledger →</Link></div><div className="outcome-grid project"><OutcomeMetric label="Reached survey" value={project.reached} /><OutcomeMetric label="Completed" value={project.completes} /><OutcomeMetric label="Terminated" value={project.terminates} /><OutcomeMetric label="Quota full" value={project.overQuota} /><OutcomeMetric label="Quality rejected" value={project.qualityTerm} /><OutcomeMetric label="Last trusted event" value={project.lastEventAt ? new Date(project.lastEventAt).toLocaleString() : "No events"} wide /></div><div className="outcome-grid project" style={{ marginTop: 12 }}><OutcomeMetric label="Test starts" value={project.testStarts ?? 0} /><OutcomeMetric label="Test completed" value={project.testCompletes ?? 0} /><OutcomeMetric label="Test terminated" value={project.testTerminates ?? 0} /><OutcomeMetric label="Test quota full" value={project.testOverQuota ?? 0} /><OutcomeMetric label="Test quality rejected" value={project.testQualityTerm ?? 0} /></div></section><section className="panel" style={{ marginTop: 10 }}><div className="panel-head"><div><h2 className="panel-title">Fieldwork totals</h2><span className="panel-note">Starts · in progress · completes · abandoned · updated {lastUpdated ? lastUpdated.toLocaleString() : "on load"}</span></div>{canOperate ? <div className="row-actions">{transitions[project.status].map((action) => <button className="button small ghost" disabled={busy} key={action.status} type="button" onClick={() => void transition(action.status)}>{action.label}</button>)}</div> : <span className="panel-note">Read only</span>}</div><div className="outcome-grid project"><OutcomeMetric label="Starts" value={project.starts} /><OutcomeMetric label="In progress" value={project.inProgress ?? 0} /><OutcomeMetric label="Completes" value={project.completes} /><OutcomeMetric label="Abandoned" value={project.abandons ?? 0} /></div></section></> : null}
+  <section className="panel" style={{ marginTop: 10 }}><div className="panel-head"><div><h2 className="panel-title">Advanced tools</h2></div><div className="field"><label htmlFor="project-detail-tool">Tool</label><select className="control" id="project-detail-tool" value={activeTool} onChange={(event) => setActiveTool(event.target.value as typeof activeTool)}><option value="overview">Overview & metrics</option><option value="suppliers">Suppliers</option><option value="ownership">Ownership</option><option value="markets">Markets</option><option value="survey">Survey setup</option></select></div></div></section>
+  {activeTool === "overview" ? <><section className="panel project-outcomes" style={{ marginTop: 10 }}><div className="panel-head"><div><h2 className="panel-title">Live outcome breakdown</h2><span className="panel-note">IR = CO / (CO + TE) · Conversion = CO / RC · use Refresh for the latest totals</span></div><Link className="button small ghost" href={`/respondents?project=${encodeURIComponent(project.id)}`}>Respondent ledger →</Link></div><div className="outcome-grid project"><OutcomeMetric label="Reached survey" value={project.reached} /><OutcomeMetric label="Live hits in the last 24 hours (L24)" value={project.l24} /><OutcomeMetric label="Completed" value={project.completes} /><OutcomeMetric label="Terminated" value={project.terminates} /><OutcomeMetric label="Quota full" value={project.overQuota} /><OutcomeMetric label="Quality rejected" value={project.qualityTerm} /><OutcomeMetric label="Last trusted event" value={project.lastEventAt ? new Date(project.lastEventAt).toLocaleString() : "No events"} wide /></div><div className="outcome-grid project" style={{ marginTop: 12 }}><OutcomeMetric label="Test starts" value={project.testStarts ?? 0} /><OutcomeMetric label="Test completed" value={project.testCompletes ?? 0} /><OutcomeMetric label="Test terminated" value={project.testTerminates ?? 0} /><OutcomeMetric label="Test quota full" value={project.testOverQuota ?? 0} /><OutcomeMetric label="Test quality rejected" value={project.testQualityTerm ?? 0} /></div></section><section className="panel" style={{ marginTop: 10 }}><div className="panel-head"><div><h2 className="panel-title">Fieldwork totals</h2><span className="panel-note">Starts · in progress · completes · abandoned · updated {lastUpdated ? lastUpdated.toLocaleString() : "on load"}</span></div>{canOperate ? <div className="row-actions">{transitions[project.status].map((action) => <button className="button small ghost" disabled={busy} key={action.status} type="button" onClick={() => void transition(action.status)}>{action.label}</button>)}</div> : <span className="panel-note">Read only</span>}</div><div className="outcome-grid project"><OutcomeMetric label="Starts" value={project.starts} /><OutcomeMetric label="In progress" value={project.inProgress ?? 0} /><OutcomeMetric label="Completes" value={project.completes} /><OutcomeMetric label="Abandoned" value={project.abandons ?? 0} /></div></section></> : null}
   {activeTool === "suppliers" ? <ProjectSuppliersEditor projectId={project.id} configured={configured} token={token} canOperate={canOperate} refreshKey={lastUpdated?.getTime()} /> : null}
   {activeTool === "ownership" ? <ProjectOwnershipEditor projectId={project.id} configured={configured} token={token} onSaved={() => void loadProject()} /> : null}
   {activeTool === "markets" ? <ProjectMarketsEditor projectId={project.id} configured={configured} token={token} canOperate={canOperate} /> : null}
   {activeTool === "survey" ? <ProjectSurveySetupEditor projectId={project.id} configured={configured} token={token} canOperate={canOperate} /> : null}
-  {activeTool === "variables" ? <ProjectResponseVariablesEditor projectId={project.id} configured={configured} token={token} canOperate={canOperate} /> : null}
-  {activeTool === "eligibility" ? <ProjectEligibilityEditor projectId={project.id} configured={configured} token={token} canOperate={canOperate} /> : null}
-  {activeTool === "quotas" ? <ProjectQuotaCellsEditor projectId={project.id} configured={configured} token={token} canOperate={canOperate} /> : null}
-  {activeTool === "access" ? <ProjectAccessEditor projectId={project.id} configured={configured} token={token} /> : null}
   </div>;
 }
 

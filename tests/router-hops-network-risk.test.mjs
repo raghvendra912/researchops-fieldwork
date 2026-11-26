@@ -28,7 +28,7 @@ function withAsn(url, asn) {
   return request;
 }
 
-function mockDatabase({ projectStatus = "LIVE" } = {}) {
+function mockDatabase({ projectStatus = "LIVE", assignmentStatus = "ACTIVE" } = {}) {
   const state = { hits: [], events: [], paths: [] };
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(input);
@@ -39,7 +39,7 @@ function mockDatabase({ projectStatus = "LIVE" } = {}) {
     if (path.endsWith("/rpc/reserve_project_quota")) return Response.json([{ allowed: true, reservation_id: "reservation-1" }]);
     if (path.endsWith("/rpc/capture_session_network_context")) return Response.json(null);
     if (path.endsWith("/suppliers")) return Response.json([supplier]);
-    if (path.endsWith("/project_suppliers")) return Response.json([{ id: "assignment-1", supplier_id: supplier.id, status: "ACTIVE", projects: { id: "project-1", project_code: "ROP-42", status: projectStatus, survey_url: "https://survey.example/start?token=private", test_survey_url: null, survey_parameters: [], clients: { redirect_token: clientToken }, project_markets: [] } }]);
+    if (path.endsWith("/project_suppliers")) return Response.json([{ id: "assignment-1", supplier_id: supplier.id, status: assignmentStatus, projects: { id: "project-1", project_code: "ROP-42", status: projectStatus, survey_url: "https://survey.example/start?token=private", test_survey_url: null, survey_parameters: [], clients: { redirect_token: clientToken }, project_markets: [] } }]);
     if (path.endsWith("/project_eligibility_rules") || path.endsWith("/project_quota_cells") || path.endsWith("/fraud_flags")) return Response.json([]);
     if (path.endsWith("/clients")) return Response.json([{ id: "client-1" }]);
     if (path.endsWith("/marketplaces")) return Response.json([]);
@@ -83,8 +83,8 @@ test("live entry logs SUPPLIER_ENTRY and CLIENT_REDIRECT with the client host on
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("supplier terminate at entry logs SUPPLIER_EXIT with host only", async () => {
-  const state = mockDatabase({ projectStatus: "PAUSED" });
+test("a paused supplier assignment logs SUPPLIER_EXIT with host only", async () => {
+  const state = mockDatabase({ assignmentStatus: "PAUSED" });
   try {
     const response = await run(withAsn(`https://router.example${entryPath}?project=ROP-42&respondent=R1`), entryPath);
     assert.equal(response.status, 302);
@@ -94,6 +94,20 @@ test("supplier terminate at entry logs SUPPLIER_EXIT with host only", async () =
     assert.equal(exit.decision, "PAUSED_EXIT");
     assert.ok(!JSON.stringify(state.hits).includes("https://"));
     assert.equal(state.hits.some((row) => row.hop === "CLIENT_REDIRECT"), false);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("a paused project logs only the rejected request and never records live or test events", async () => {
+  const state = mockDatabase({ projectStatus: "PAUSED" });
+  try {
+    for (const mode of ["live", "test"]) {
+      const response = await run(withAsn(`https://router.example${entryPath}?project=ROP-42&respondent=R1&mode=${mode}`), entryPath);
+      assert.equal(response.status, 409);
+    }
+    assert.deepEqual(state.hits.map(({ hop, decision, is_test }) => [hop, decision, is_test]), [
+      ["SUPPLIER_ENTRY", "PAUSED", false], ["SUPPLIER_ENTRY", "PAUSED", true],
+    ]);
+    assert.deepEqual(state.events, []);
   } finally { globalThis.fetch = originalFetch; }
 });
 

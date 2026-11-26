@@ -45,7 +45,7 @@ const columns: Array<[string, (project: Project) => string | number]> = [
   ["Client PO", (project) => project.clientPo],
   ["Starts", (project) => project.starts],
   ["Reached client", (project) => project.reached],
-  ["Last 24h completes", (project) => project.l24],
+  ["Live hits in the last 24 hours", (project) => project.l24],
   ["Completes", (project) => project.completes],
   ["Terminates", (project) => project.terminates],
   ["Over quota", (project) => project.overQuota],

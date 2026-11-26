@@ -9,6 +9,52 @@ async function waitForHydration(page: Page) {
 
 test.describe.configure({ timeout: 90_000 });
 
+test("project detail defaults to Suppliers and lets operators save the country lock", async ({ page }) => {
+  await page.goto("/projects/PRJ-1048", { waitUntil: "domcontentloaded" });
+  await waitForHydration(page);
+  const tool = page.getByLabel("Tool", { exact: true });
+  await expect(tool).toHaveValue("suppliers");
+  await expect(tool.locator("option")).toHaveText(["Overview & metrics", "Suppliers", "Ownership", "Markets", "Survey setup"]);
+  await tool.selectOption("overview");
+  await expect(page.getByText("Live hits in the last 24 hours (L24)", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Security" }).click();
+  const lock = page.getByRole("checkbox", { name: "Geo security country lock" });
+  await lock.check();
+  await page.getByRole("button", { name: "Save country lock" }).click();
+  await expect(page.getByText("Project country lock saved.")).toBeVisible();
+  await expect(lock).toBeChecked();
+});
+
+test("Invoicing creates a project invoice and renders a dedicated print view", async ({ page }) => {
+  await page.goto("/dashboard", { waitUntil: "domcontentloaded" });
+  await waitForHydration(page);
+  await page.getByRole("navigation", { name: "Workspace navigation" }).getByRole("link", { name: "Invoicing" }).click();
+  await expect(page).toHaveURL(/\/invoices$/);
+  await page.getByRole("button", { name: "Create invoice" }).click();
+  await page.getByRole("button", { name: "Confirm and create" }).click();
+  const invoice = page.getByRole("region", { name: "Invoice INV-PRJ-1048" });
+  await expect(invoice).toBeVisible();
+  await expect(invoice.getByText("Billable survey completes", { exact: true })).toBeVisible();
+  await expect(invoice.getByText("USD 3,978.00", { exact: true })).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "View invoice" })).toBeVisible();
+  await page.emulateMedia({ media: "print" });
+  await expect(invoice).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Workspace navigation" })).toBeHidden();
+  await expect(invoice.getByRole("button", { name: "Print or save PDF" })).toBeHidden();
+});
+
+test("client creation omits the respondent parameter and displays the new client", async ({ page }) => {
+  await page.goto("/clients", { waitUntil: "domcontentloaded" });
+  await waitForHydration(page);
+  await page.getByRole("button", { name: "Add clients", exact: true }).click();
+  const form = page.locator("form").filter({ has: page.getByLabel("Contact name", { exact: true }) });
+  await expect(form.getByLabel("Respondent parameter")).toHaveCount(0);
+  await form.getByLabel("Name", { exact: true }).fill("Invoice QA Client");
+  await form.getByLabel("Code", { exact: true }).fill("INVQA");
+  await form.getByRole("button", { name: "Add client", exact: true }).click();
+  await expect(page.getByText("Invoice QA Client", { exact: true })).toBeVisible();
+});
+
 test("supplier funnel shows totals, the funnel table, and the rejection breakdown", async ({ page }) => {
   await page.goto("/supplier-funnel", { waitUntil: "domcontentloaded" });
   await waitForHydration(page);

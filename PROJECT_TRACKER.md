@@ -2,7 +2,7 @@
 
 > This file is the single source of truth for project progress. Read it before making changes and update it before ending every development session.
 
-Last updated: 2026-11-02
+Last updated: 2026-11-26
 Current milestone: Fieldwork intelligence and operational workbook — plus whole-tool Project Center UI system
 Overall state: GitHub `main` contains the screenshot-aligned Project Center, two-ID client/supplier handoff, commit `fa1fee3` (centralized routing links, `?diagnose=1` help, `node scripts/check-route.mjs`, routing columns in the Project Center CSV), and the QA routing scripts. Vercel CLI access was recovered: the `researchops-fieldwork` project is reachable, production serves `https://www.asrv.co.in` with health and readiness OK. A full hosted end-to-end routing proof ran against production using a fresh anonymous signup, its own client/supplier/project (`ROP-1141`): supplier live hit returned 302 to the survey with a new session UUID as `RID` plus per-session outcome URLs, the client complete return resolved the UUID and sent the supplier's original reference back in its own redirect parameters, the respondent row reached `COMPLETE` with duration captured, and a replayed outcome callback stayed idempotent. Hosted routing is therefore independently proven. Migration `038` ownership proofs and the `039` capability RPC probe remain pending. Local `docker` is not resolvable on PATH, so local database verification is unavailable.
 
@@ -88,6 +88,14 @@ Read PROJECT_TRACKER.md and README.md in the current workspace. Inspect the exis
 - Next task: browser-verify the updated editor in an authenticated hosted release after deployment; Decipium must configure its terminal redirects to the generated ResearchOps outcome URLs (or equivalent `rid` client-return links) before real respondents can automatically return from the external survey.
 
 ## Current focus
+
+### 2026-11-26 — Fieldwork controls, client creation, and invoicing
+
+- READY for release review. Live and project-specific test launches require LIVE, and paused launches produce no survey events. Valid production completes trigger an audited, transactional pause at the configured quota. Review releases and quota reductions are checked against the same threshold. Existing respondents can return outcomes after a pause.
+- DONE locally. Project Details defaults to Suppliers and omits Response variables, Eligibility, Quota cells, and Project access from Advanced tools. Its Security tab saves the project-market country lock. Unknown and out-of-market edge locations terminate at entry, before START and quota reservation. Client creation omits the Respondent parameter, and client edits can still change an existing default.
+- READY for release review. Migration `059` repairs the client INSERT RETURNING RLS failure and exposes a tenant-scoped L24 count of successful live survey redirects over exactly the previous 24 hours. The count appears in Project Center, Project Details, CSV and workbook exports. A reused attempt reference cannot switch between live and test mode.
+- READY for release review. Migration `060` adds one saved invoice per project, created by an owner or admin after respondent IDs are submitted. Each invoice snapshots the client and project, totals and billable counts. Marketplace invoices use confirmed revenue, and both invoice paths exclude reversed deliveries. Invoicing provides a printable invoice and records the lifecycle change.
+- Current task is release review of `codex/fieldwork-controls-invoicing`. Next task is the approved production rollout of migrations `059` and `060` followed by an authenticated smoke test. Migration `059` reconciles any existing LIVE projects already at quota.
 
 ## Router entry latency (Phase 4) - 2026-11-02
 
@@ -867,6 +875,9 @@ Do not record secret values here. Mark only whether they are available.
 
 ## Verification record
 
+- 2026-11-26 — Fieldwork controls and invoices. `npm test` passed 193 tests with six environment-gated Supabase checks skipped. The independent lower-model pass replayed all root migrations through `060` in isolated PostgreSQL. It reproduced and resolved the administrator client INSERT RETURNING error, and verified non-LIVE event rollback, held-complete auto-pause, L24 time bounds and tenant scope, geo editing with duplicate project codes, both test/live collision directions, and invoice amount, retry and reversal handling.
+- 2026-11-26 — TypeScript, ESLint across the application and tests, and `git diff --check` passed. Focused Chromium passed 8/8, including the client form, the revised Advanced tools list, the geo setting, invoice creation and print layout, and the workspace navigation retry. Three stale browser specifications were updated to check the existing APIs after the requested removal of their Advanced tools options.
+
 | Date | Check | Result |
 |---|---|---|
 | 2026-11-01 | Marketplace supply (Plan A), migration `053`, merged with workstreams `046`-`052` | LOCAL PASS - `npx tsc --noEmit` and ESLint clean; full `npm test` **115 pass / 0 fail / 6 skip** before the last small fixes (the migration 047/052, their tests, and the maintenance auth hardening were re-run individually: 047/052/053/outcome-signature tests 13/13, maintenance tests 6/6). The full chain `001`-`053` replays with no migration errors in a Postgres engine; `053` scenario **30/30** against the real `052` policies; `053` re-runs cleanly twice. NOT verified: hosted Supabase, real marketplace, authenticated browser UI, Vercel cron firing, and whether the `052` access rules grant the intended access (they are only proven to execute). |
@@ -998,6 +1009,12 @@ Do not record secret values here. Mark only whether they are available.
 | 2026-09-14 | Screenshot-aligned dashboard GitHub rollout | SOURCE PUSHED / PRODUCTION UPTAKE BLOCKED - commit `e282d44` is on approved GitHub `main`; a delayed production scan still references 10 old assets and contains neither the create-date-order marker nor the fieldwork-workbook marker. Direct Vercel authentication remains required. |
 
 ## Session log
+
+### 2026-11-26 — Project entry controls, client creation, L24, and invoicing
+
+- Reused project quota reservations, lifecycle transitions, candidate markets, routing hits and the Finance ledger. Applied authoritative status enforcement before any new launch and at the database write, added automatic quota pausing, added the geo country lock to Project Details, and simplified Advanced tools.
+- Fixed client creation at its database policy and removed the Respondent parameter from the creation form. Updated L24 and its exports to count successful live launches over the trailing 24 hours.
+- Added top-level Invoicing for owners and admins, storing one repeatable, printable invoice per eligible project. Verified server, database and browser behavior locally. The hosted migration and authenticated release smoke test remain pending.
 
 ### 2026-11-01 - Marketplace supply (Plan A)
 

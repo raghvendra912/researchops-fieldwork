@@ -15,6 +15,7 @@ const primaryNavigation = [
   { href: "/marketplace", label: "Marketplace", glyph: "MK" },
   { href: "/supplier-funnel", label: "Supplier funnel", glyph: "SF" },
   { href: "/clients", label: "Clients", glyph: "CL" },
+  { href: "/invoices", label: "Invoicing", glyph: "IN" },
   { href: "/flamingo", label: "Flamingo Tool", glyph: "FL" },
   { href: "/respondents", label: "Respondents", glyph: "RE" },
   { href: "/fraud", label: "Fraud review", glyph: "FR" },
@@ -72,6 +73,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { configured, loading, user, session, signOut } = useAuth();
   const [organizationStatus, setOrganizationStatus] = useState<"checking" | "ready" | "missing" | "error">(configured ? "checking" : "ready");
   const [workspaceRole, setWorkspaceRole] = useState(configured ? "" : "OWNER");
+  const canInvoice = ["OWNER", "ADMIN"].includes(workspaceRole);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarReady, setSidebarReady] = useState(false);
@@ -193,7 +195,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="sidebar-header"><div className="brand-stack"><Link className="brand-lockup" href="/dashboard" aria-label="ResearchOps home"><span className="brand-mark">r</span><span>ResearchOps</span></Link><div className="build-version" title={formatBuildTitle(buildTime)}>v.{appVersion} ({buildStamp})</div></div><button className="sidebar-toggle" type="button" disabled={!sidebarReady} onClick={toggleSidebar} aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}>{sidebarCollapsed ? "›" : "‹"}</button></div>
         <div className="nav-caption">Workspace</div>
         <nav className="nav-list" aria-label="Primary navigation">
-          {primaryNavigation.filter((item) => !["/marketplace", "/supplier-funnel"].includes(item.href) || ["OWNER", "ADMIN", "PM"].includes(workspaceRole)).map((item) => <NavLink key={item.href} {...item} />)}
+          {primaryNavigation.filter((item) => item.href === "/invoices" ? canInvoice : !["/marketplace", "/supplier-funnel"].includes(item.href) || ["OWNER", "ADMIN", "PM"].includes(workspaceRole)).map((item) => <NavLink key={item.href} {...item} />)}
         </nav>
         <div className="nav-caption" style={{ marginTop: 22 }}>Manage</div>
         <nav className="nav-list" aria-label="Workspace settings">
@@ -215,7 +217,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Link href="/dashboard">Home</Link>
             <details><summary>Project Center</summary><div className="reference-nav-menu"><Link href="/projects">All projects</Link><Link href="/projects/new">New project</Link><Link href="/respondents">Respondents</Link><Link href="/analytics">Analytics</Link></div></details>
             <details><summary>Supplier Center</summary><div className="reference-nav-menu"><Link href="/suppliers">Suppliers</Link>{["OWNER", "ADMIN", "PM"].includes(workspaceRole) ? <><Link href="/marketplace">Marketplace</Link><Link href="/supplier-funnel">Supplier funnel</Link></> : null}<Link href="/fraud">Fraud review</Link></div></details>
-            <Link href="/clients">Client</Link><Link href="/flamingo">Flamingo Tool</Link>
+            <Link href="/clients">Client</Link>{canInvoice ? <Link href="/invoices">Invoicing</Link> : null}<Link href="/flamingo">Flamingo Tool</Link>
             <details><summary>Setting</summary><div className="reference-nav-menu">{["OWNER", "ADMIN"].includes(workspaceRole) ? <Link href="/admin">User access</Link> : null}<Link href="/settings">Workspace settings</Link><Link href="/notifications">Notifications {unreadNotifications ? `(${unreadNotifications})` : ""}</Link></div></details>
             <span className="reference-current-page">{title}</span>
             {configured ? <button type="button" onClick={handleSignOut}>Exit</button> : null}

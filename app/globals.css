@@ -621,3 +621,25 @@ textarea.control { height: auto; min-height: 88px; resize: vertical; padding-top
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+
+.invoice-document { margin-top: 16px; }
+.invoice-search { justify-content: flex-start; align-items: end; gap: 12px; }
+.invoice-search .field { flex: 0 1 380px; }
+.invoice-table { min-width: 480px; }
+.invoice-document .invoice-table td:not(:first-child), .invoice-document .invoice-table thead th:not(:first-child) { text-align: right; }
+.invoice-addresses { display: flex; flex-wrap: wrap; gap: 20px 36px; padding: 18px; margin: 0; }
+.invoice-addresses dt { color: var(--muted); font-size: .75rem; font-weight: 700; }
+.invoice-addresses dd { margin: 4px 0 0; overflow-wrap: anywhere; white-space: pre-line; }
+
+@media print {
+  body:has(.invoice-document) { background: white; color: black; overflow: visible; }
+  .app-frame:has(.invoice-document) { display: block; }
+  .app-frame:has(.invoice-document) > :not(.app-main),
+  .app-main:has(.invoice-document) > :not(.content),
+  .invoice-workspace-controls, .invoice-print-button { display: none !important; }
+  .app-main:has(.invoice-document), .reference-project-shell .content:has(.invoice-document) { width: 100%; height: auto; padding: 0; overflow: visible; }
+  .invoice-document { margin: 0; border: 0; box-shadow: none; }
+  .invoice-document .table-wrap { overflow: visible; }
+  .invoice-document table { min-width: 0; }
+  .invoice-document tr, .invoice-addresses > div { break-inside: avoid; }
+}

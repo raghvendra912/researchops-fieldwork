@@ -50,7 +50,7 @@ type ProjectSortKey = "createdAt" | "code" | "name" | "status" | "cpi";
 type SortDirection = "asc" | "desc";
 type ProjectMarket = { id?: string; countryCode: string; languageCode: string; targetQuota: number; expectedLoiMinutes: number; expectedIr: number };
 type SupplierAssignment = { id?: string; supplierId: string; supplierName?: string; supplierProjectId: string; supplierCpi: number; targetQuota: number; status: "PENDING" | "ACTIVE" | "PAUSED" | "CLOSED" };
-type ProjectMetrics = { project_code: string; starts: number; reached: number; completes: number; terminates: number; over_quota: number; quality_term: number; abandons: number; in_progress: number; completes_l24: number; incidence_rate: number | string | null; conversion_rate: number | string | null; abandon_rate: number | string | null; average_duration_seconds: number | null; last_event_at: string | null; last_complete_at: string | null; test_starts?: number; test_completes?: number; test_terminates?: number; test_over_quota?: number; test_quality_term?: number };
+type ProjectMetrics = { project_code: string; starts: number; reached: number; completes: number; terminates: number; over_quota: number; quality_term: number; abandons: number; in_progress: number; live_hits_l24?: number; incidence_rate: number | string | null; conversion_rate: number | string | null; abandon_rate: number | string | null; average_duration_seconds: number | null; last_event_at: string | null; last_complete_at: string | null; test_starts?: number; test_completes?: number; test_terminates?: number; test_over_quota?: number; test_quality_term?: number };
 
 type ProjectListQuery = {
   q: string;
@@ -157,7 +157,7 @@ function toProject(row: DatabaseProject, metrics?: ProjectMetrics): Project {
     status: row.status,
     starts: metrics?.starts ?? 0,
     reached: metrics?.reached ?? 0,
-    l24: metrics?.completes_l24 ?? 0,
+    l24: metrics?.live_hits_l24 ?? 0,
     completes: metrics?.completes ?? 0,
     terminates: metrics?.terminates ?? 0,
     overQuota: metrics?.over_quota ?? 0,
@@ -442,6 +442,32 @@ async function supabaseList(env: ProjectApiEnv, authorization: string, query: Pr
 }
 
 export async function handleProjectsApi(request: Request, pathname: string, env: ProjectApiEnv): Promise<Response | null> {
+  const geoMatch = pathname.match(/^\/api\/projects\/([A-Z]{2,10}-[A-Z0-9-]+)\/geo-security$/i);
+  if (geoMatch && request.method === "PUT") {
+    const code = geoMatch[1].toUpperCase();
+    const body = await request.json().catch(() => null) as { enabled?: unknown } | null;
+    if (typeof body?.enabled !== "boolean") return Response.json({ error: "Choose whether to enable the country lock." }, { status: 400 });
+    if (!isSupabaseConfigured(env)) {
+      if (!mockProjects.some((project) => project.id === code)) return Response.json({ error: "Project not found" }, { status: 404 });
+      return Response.json({ data: { enabled: body.enabled } });
+    }
+    const access = await authorizeWorkspace(request, env, workspacePermissions.operate);
+    if (!access.ok) return authorizationError(access);
+    try {
+      const capability = await getProjectCapabilities(env, access.authorization, code);
+      if (!capability?.can_operate) return Response.json({ error: "Project editor access is required" }, { status: 403 });
+      const enabled = await supabaseJson<boolean>(env, "/rest/v1/rpc/configure_project_geo_security", access.authorization, {
+        method: "POST",
+        body: JSON.stringify({ p_project_code: code, p_enabled: body.enabled, p_organization_id: access.membership.organization_id }),
+      });
+      return Response.json({ data: { enabled } });
+    } catch (error) {
+      if (error instanceof SupabaseRequestError && error.detail === "Add a project market before enabling the country lock") {
+        return Response.json({ error: error.detail }, { status: 409 });
+      }
+      return Response.json({ error: "The project country lock could not be saved." }, { status: 502 });
+    }
+  }
   if (!isSupabaseConfigured(env)) {
     if (pathname === "/api/projects/specifications" && request.method === "GET") { const codes = new URL(request.url).searchParams.get("codes")?.split(",").map((code) => code.toUpperCase()) ?? []; return Response.json({ data: mockProjects.filter((project) => !codes.length || codes.includes(project.id)).map((project) => ({ projectCode: project.id, liveSurveyUrl: project.surveyUrl ?? "", testSurveyUrl: project.testSurveyUrl ?? "", surveyParameters: project.surveyParameters ?? [{ name: "PID", value: "{{project_id}}" }, { name: "RID", value: "{{respondent_id}}" }], markets: [{ countryCode: "IN", languageCode: "en", targetQuota: project.quota ?? 500, expectedLoiMinutes: 12, expectedIr: 40 }], suppliers: [{ supplierName: "CPX Research", supplierProjectId: "CPX-1048", supplierCpi: 7.5, targetQuota: 250, status: "ACTIVE" }], eligibilityRules: [], quotaCells: [] })) }); }
     if (pathname === "/api/projects" && request.method === "GET") return Response.json(mockList(readListQuery(request)));
@@ -646,6 +672,7 @@ export async function handleProjectsApi(request: Request, pathname: string, env:
     }
   } catch (error) {
     const databaseError = error instanceof SupabaseRequestError ? error : null;
+    if (databaseError?.code === "RO410") return Response.json({ error: "The project has reached its quota. Increase the target before resuming fieldwork." }, { status: 409 });
     console.error("project_database_request_failed", { pathname, status: databaseError?.status, code: databaseError?.code, message: error instanceof Error ? error.message : "Unknown error" });
     const reference = databaseError?.code ? ` (${databaseError.code})` : "";
     const message = databaseError?.status === 404

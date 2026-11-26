@@ -1,6 +1,7 @@
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
 import { handleProjectsApi } from "./routes/projects";
+import { handleInvoicesApi } from "./routes/invoices";
 import { handleOrganizationsApi } from "./routes/organizations";
 import { handleDirectoriesApi } from "./routes/directories";
 import { handleEventsApi } from "./routes/events";
@@ -198,6 +199,10 @@ const worker = {
       const eligibilityResponse = await handleEligibilityApi(request, url.pathname, projectEnv);
       if (eligibilityResponse) return observed(eligibilityResponse);
       const apiResponse = await handleProjectsApi(request, url.pathname, projectEnv);
+      if (apiResponse) return observed(apiResponse);
+    }
+    if (url.pathname === "/api/invoices") {
+      const apiResponse = await handleInvoicesApi(request, url.pathname, projectEnv);
       if (apiResponse) return observed(apiResponse);
     }
 

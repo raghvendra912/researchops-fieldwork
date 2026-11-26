@@ -9,6 +9,7 @@ export type RoutingTrace = {
   sessionId?: string;
   respondentRef?: string;
   decision?: string;
+  isTest?: boolean;
   targetHost?: string;
   /** Additional hop rows (CLIENT_REDIRECT / SUPPLIER_EXIT) logged beside the request row; host only, never a full URL. */
   extraHops?: Array<{ hop: RoutingHop; decision: string; targetHost?: string }>;
@@ -59,7 +60,7 @@ export function defaultDecision(status: number, hop: RoutingHop) {
   return "REJECTED";
 }
 
-export async function buildRoutingHit(input: { request: Request; env: RoutingHitEnv; trace: RoutingTrace; hop: RoutingHop; routeKind: string; status: number; clickId: string; visitorId: string; latencyMs: number }) {
+export async function buildRoutingHit(input: { request: Request; env: RoutingHitEnv; trace: RoutingTrace; hop: RoutingHop; routeKind: string; status: number; clickId: string; visitorId: string; latencyMs: number; startedAt?: number }) {
   const { request, env, trace } = input;
   const cf = (request as Request & { cf?: { country?: string; asn?: number } }).cf;
   const ip = request.headers.get("cf-connecting-ip") ?? "";
@@ -80,9 +81,11 @@ export async function buildRoutingHit(input: { request: Request; env: RoutingHit
     visitor_id: input.visitorId,
     ip_hash: secret && ip ? await hmacHash(secret, ip) : null,
     user_agent_hash: secret && agent ? await hmacHash(secret, agent) : null,
-    country_code: (request.headers.get("cf-ipcountry") ?? cf?.country ?? "").toUpperCase().slice(0, 2) || null,
+    country_code: (cf?.country ?? request.headers.get("x-vercel-ip-country") ?? "").toUpperCase().slice(0, 2) || null,
     asn: cf?.asn ? String(cf.asn) : null,
     latency_ms: Math.max(0, Math.round(input.latencyMs)),
+    ...(trace.isTest === undefined ? {} : { is_test: trace.isTest }),
+    ...(input.startedAt === undefined ? {} : { created_at: new Date(input.startedAt).toISOString() }),
   };
 }
 

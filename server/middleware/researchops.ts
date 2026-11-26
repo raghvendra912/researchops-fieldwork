@@ -1,7 +1,7 @@
 import { defineMiddleware } from "nitro";
 import worker from "../../worker/index";
 
-const backendPrefixes = ["/api/", "/r/", "/supabase/"];
+const backendPrefixes = ["/api/", "/r/", "/l/", "/s/", "/supabase/"];
 
 export default defineMiddleware((event) => {
   const pathname = new URL(event.req.url).pathname;
@@ -10,7 +10,7 @@ export default defineMiddleware((event) => {
   }
 
   return worker.fetch(event.req, undefined, {
-    waitUntil() {},
+    waitUntil(promise) { event.waitUntil(promise); },
     passThroughOnException() {},
   });
 });

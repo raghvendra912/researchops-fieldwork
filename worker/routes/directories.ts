@@ -1,5 +1,6 @@
 import { authorizationError, authorizeWorkspace, workspacePermissions, type WorkspaceRole } from "../lib/authorization";
-import { isSupabaseConfigured, supabaseJson, type SupabaseEnv } from "../lib/supabase";
+import { isSupabaseConfigured, SupabaseRequestError, supabaseJson, type SupabaseEnv } from "../lib/supabase";
+import { requestId, safeLog } from "../lib/observability";
 import { clientOutcomeTemplates, supplierLiveTemplate, supplierRoute, supplierShortTemplate } from "../domain/routing-links";
 
 type DirectoryKind = "clients" | "suppliers";
@@ -72,7 +73,7 @@ function parsePayload(kind: DirectoryKind, body: Record<string, unknown> | null,
   if (kind === "clients") {
     if (!partial || body?.countryCode !== undefined) { const country = safeOptional(body?.countryCode, 2).toUpperCase(); if (country && !/^[A-Z]{2}$/.test(country)) return null; result.country_code = country || null; }
     if (!partial || body?.salesUser !== undefined) result.sales_user = safeOptional(body?.salesUser, 100) || null;
-    if (!partial || body?.respondentParameter !== undefined) { const parameter = safeOptional(body?.respondentParameter, 40); if (parameter && !/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(parameter)) return null; result.respondent_parameter = parameter || null; }
+    if (body?.respondentParameter !== undefined) { const parameter = safeOptional(body.respondentParameter, 40); if (parameter && !/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(parameter)) return null; result.respondent_parameter = parameter || null; }
   }
   if (!partial || body?.contactEmail !== undefined) { const email = safeEmail(body?.contactEmail); if (email === undefined) return null; result.contact_email = email; }
   if (kind === "suppliers" && (!partial || body?.redirectMode !== undefined)) { const mode = safeMode(body?.redirectMode ?? "STATIC"); if (!mode) return null; result.redirect_mode = mode; }
@@ -136,6 +137,12 @@ export async function handleDirectoriesApi(request: Request, pathname: string, e
       if (!rows[0]) return Response.json({ error: "Record not found" }, { status: 404 });
       return Response.json({ data: mapRecord(route.kind, rows[0], request, access), meta: { source: "supabase" } });
     }
-  } catch { return Response.json({ error: `The ${route.kind} database request failed` }, { status: 502 }); }
+  } catch (error) {
+    const databaseError = error instanceof SupabaseRequestError ? error : undefined;
+    if (databaseError?.code === "23505") return Response.json({ error: `A ${route.kind === "clients" ? "client" : "supplier"} with that name or code already exists.` }, { status: 409 });
+    const reference = requestId(request);
+    safeLog("error", "directory_database_request_failed", { requestId: reference, kind: route.kind, method: request.method, status: databaseError?.status, code: databaseError?.code });
+    return Response.json({ error: `The ${route.kind} database request failed. Reference: ${reference}` }, { status: 502 });
+  }
   return null;
 }

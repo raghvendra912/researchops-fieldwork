@@ -40,10 +40,14 @@ test("default decisions follow the response status", () => {
 });
 
 test("hits store hashes and a target host, never raw IP or user agent", async () => {
-  const request = new Request("https://r.example/r/supplier/x/live", { headers: { "cf-connecting-ip": "203.0.113.9", "user-agent": "UA/1", "cf-ipcountry": "in" } });
-  const row = await buildRoutingHit({ request, env: { FRAUD_HASH_SECRET: "s" }, trace: { targetHost: "survey.example" }, hop: "SUPPLIER_ENTRY", routeKind: "supplier", status: 302, clickId: uuidv7(), visitorId: uuidv7(), latencyMs: 12.4 });
+  const request = new Request("https://r.example/r/supplier/x/live", { headers: { "cf-connecting-ip": "203.0.113.9", "user-agent": "UA/1" } });
+  Object.defineProperty(request, "cf", { value: { country: "in" } });
+  const startedAt = Date.parse("2026-11-26T08:00:00Z");
+  const row = await buildRoutingHit({ request, env: { FRAUD_HASH_SECRET: "s" }, trace: { targetHost: "survey.example", isTest: true }, hop: "SUPPLIER_ENTRY", routeKind: "supplier", status: 302, clickId: uuidv7(), visitorId: uuidv7(), latencyMs: 12.4, startedAt });
   assert.equal(row.country_code, "IN");
   assert.equal(row.latency_ms, 12);
+  assert.equal(row.created_at, new Date(startedAt).toISOString());
+  assert.equal(row.is_test, true);
   assert.match(row.ip_hash, /^[0-9a-f]{64}$/);
   assert.ok(!JSON.stringify(row).includes("203.0.113.9"));
 });

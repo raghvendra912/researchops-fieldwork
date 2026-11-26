@@ -213,41 +213,28 @@ test("supplier routing links open in a separated bordered dialog", async ({ page
   await expect(dialog).toBeHidden();
 });
 
-test("project eligibility rules are visible and editable", async ({ page }) => {
-  await page.goto("/projects/PRJ-1048", { waitUntil: "domcontentloaded" });
-  await waitForHydration(page);
-  await page.getByLabel("Tool", { exact: true }).selectOption("eligibility");
-  await expect(page.getByRole("heading", { name: "Eligibility rules" })).toBeVisible();
-  await expect(page.getByText("country", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Edit", exact: true }).last().click();
-  await expect(page.getByLabel("Eligibility variable 1")).toHaveValue("country");
-  await expect(page.getByRole("button", { name: "Save rules" })).toBeVisible();
+test("saved eligibility rules are still available through the project API", async ({ request }) => {
+  const response = await request.get("/api/projects/PRJ-1048/eligibility");
+  expect(response.ok()).toBe(true);
+  await expect(response.json()).resolves.toMatchObject({
+    data: expect.arrayContaining([{ id: "eligibility-country", variableKey: "country", operator: "IN", values: ["IN", "US"], required: true, active: true }]),
+  });
 });
 
-test("interlocked quota cells are visible and editable", async ({ page }) => {
-  await page.goto("/projects/PRJ-1048", { waitUntil: "domcontentloaded" });
-  await waitForHydration(page);
-  await page.getByLabel("Tool", { exact: true }).selectOption("quotas");
-  await expect(page.getByRole("heading", { name: "Interlocked quota cells" })).toBeVisible();
-  await expect(page.getByText("India · age 21–34", { exact: true })).toBeVisible();
-  await expect(page.getByRole("columnheader", { name: "Filled" })).toBeVisible();
-  await expect(page.getByRole("columnheader", { name: "Reserved" })).toBeVisible();
-  await expect(page.getByRole("columnheader", { name: "Remaining" })).toBeVisible();
-  await page.getByRole("button", { name: "Edit quotas" }).click();
-  await expect(page.getByLabel("Quota cell name 1")).toHaveValue("India · age 21–34");
-  await expect(page.getByRole("button", { name: "Save quota cells" })).toBeVisible();
+test("interlocked quota cells are still available through the project API", async ({ request }) => {
+  const response = await request.get("/api/projects/PRJ-1048/quota-cells");
+  expect(response.ok()).toBe(true);
+  await expect(response.json()).resolves.toMatchObject({
+    data: [expect.objectContaining({ targetQuota: 120, completes: 47, reserved: 3, remaining: 70 })],
+  });
 });
 
-test("project leads can manage role-compatible project access", async ({ page }) => {
-  await page.goto("/projects/PRJ-1048", { waitUntil: "domcontentloaded" });
-  await waitForHydration(page);
-  await page.getByLabel("Tool", { exact: true }).selectOption("access");
-  await expect(page.getByRole("heading", { name: "Project team access" })).toBeVisible();
-  await expect(page.getByText("Kabir Rao", { exact: true })).toBeVisible();
-  await expect(page.getByText("REVIEWER", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Edit access" }).click();
-  await expect(page.getByLabel("Project role 1")).toHaveValue("REVIEWER");
-  await expect(page.getByRole("button", { name: "Save access" })).toBeVisible();
+test("saved project team access is still available through the project API", async ({ request }) => {
+  const response = await request.get("/api/projects/PRJ-1048/access");
+  expect(response.ok()).toBe(true);
+  await expect(response.json()).resolves.toMatchObject({
+    data: [expect.objectContaining({ displayName: "Kabir Rao", accessRole: "REVIEWER" })],
+  });
 });
 
 test("new project matches the compact survey-creation reference", async ({ page }) => {

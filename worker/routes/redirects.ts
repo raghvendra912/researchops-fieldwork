@@ -127,11 +127,13 @@ function operatingSystem(request: Request) {
 
 function geoEvidence(request: Request, enabled: boolean, targetCountries: string[]) {
   const cf = (request as Request & { cf?: { country?: string; regionCode?: string; region?: string; city?: string } }).cf;
-  const countryCode = clean(request.headers.get("x-vercel-ip-country") ?? request.headers.get("cf-ipcountry") ?? cf?.country ?? "", 2).toUpperCase();
+  const isVercel = typeof process !== "undefined" && process.env.VERCEL === "1";
+  const country = (cf?.country ?? (isVercel ? request.headers.get("x-vercel-ip-country") : null) ?? "").trim().toUpperCase();
+  const countryCode = /^[A-Z]{2}$/.test(country) && country !== "XX" && country !== "ZZ" ? country : "";
   const regionCode = clean(request.headers.get("x-vercel-ip-country-region") ?? cf?.regionCode ?? cf?.region ?? "", 80);
   const city = clean(request.headers.get("x-vercel-ip-city") ?? cf?.city ?? "", 120);
   const targets = targetCountries.map((value) => value.toUpperCase());
-  const status = !enabled ? "NOT_ENABLED" : !/^[A-Z]{2}$/.test(countryCode) ? "UNKNOWN" : targets.includes(countryCode) ? "MATCH" : "MISMATCH";
+  const status = !enabled ? "NOT_ENABLED" : !countryCode ? "UNKNOWN" : targets.includes(countryCode) ? "MATCH" : "MISMATCH";
   return { countryCode, regionCode, city, status };
 }
 
@@ -206,11 +208,11 @@ export async function handleRedirectApi(request: Request, pathname: string, env:
     const routeKind = isEntry ? (parseAssignmentRoute(pathname) ? "assignment" : "supplier") : parseOutcomeRoute(pathname) ? "outcome" : "client";
     if (!trace.targetHost) trace.targetHost = hostOf(finalResponse.headers.get("location"));
     ctx.waitUntil((async () => {
-      const row = await buildRoutingHit({ request, env, trace, hop, routeKind, status: finalResponse.status, clickId: uuidv7(), visitorId, latencyMs: Date.now() - startedAt });
+      const row = await buildRoutingHit({ request, env, trace, hop, routeKind, status: finalResponse.status, clickId: uuidv7(), visitorId, latencyMs: Date.now() - startedAt, startedAt });
       await insertRoutingHit(env, row);
       for (const extra of trace.extraHops ?? []) {
         try {
-          const extraRow = await buildRoutingHit({ request, env, trace: { ...trace, decision: extra.decision, targetHost: extra.targetHost }, hop: extra.hop, routeKind, status: finalResponse.status, clickId: uuidv7(), visitorId, latencyMs: Date.now() - startedAt });
+          const extraRow = await buildRoutingHit({ request, env, trace: { ...trace, decision: extra.decision, targetHost: extra.targetHost }, hop: extra.hop, routeKind, status: finalResponse.status, clickId: uuidv7(), visitorId, latencyMs: Date.now() - startedAt, startedAt });
           await insertRoutingHit(env, extraRow);
         } catch { /* logging must never affect the respondent */ }
       }
@@ -262,6 +264,7 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       }
 
       const isTest = url.searchParams.get("mode") === "test";
+      trace.isTest = isTest;
       const routeToken = assignmentRoute?.token ?? supplierRoute!.token;
       const projectCode = project?.project_code ?? readProjectCode(url.searchParams);
       const respondentRef = readRespondentRef(url.searchParams);
@@ -286,10 +289,37 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       }
       if (!assignment || !project) trace.decision = "NOT_ASSIGNED"; else trace.projectId = project.id;
       if (!assignment || !project) return help("The supplier is not assigned to this project.", 404, { fix: "Assign this supplier to the project in Project details → Supplier delivery." });
-      if (!isTest && (assignment.status !== "ACTIVE" || project.status !== "LIVE")) {
+      const projectUnavailable = () => {
+        trace.decision = "PAUSED";
+        return help("This survey is currently unavailable.", 409, { fix: "Set the project to LIVE before opening a live or test survey link." });
+      };
+      const entryConflict = (code: string | undefined) => {
+        if (code === "PROJECT_NOT_LIVE") return projectUnavailable();
+        if (code === "RESPONDENT_MODE_MISMATCH") {
+          trace.decision = "INVALID";
+          return help("Use a distinct respondent reference for live and test attempts.", 409);
+        }
+      };
+      if (project.status !== "LIVE") return projectUnavailable();
+      if (!isTest && assignment.status !== "ACTIVE") {
         trace.decision = "PAUSED";
         const target = supplier.terminate_url ?? supplier.security_terminate_url;
         return target ? supplierExit(trace, target, projectCode, respondentRef, "TERMINATE", "PAUSED_EXIT") : help("Project traffic is not active", 409, { fix: "Set the project to LIVE and the supplier assignment to ACTIVE." });
+      }
+      const geo = geoEvidence(request, project.geo_security_enabled === true, (project.project_markets ?? []).map((item) => item.country_code));
+      const captureNetwork = async (sessionId: string) => {
+        try { await serviceRpc(env, "capture_session_network_context", { p_session_id: sessionId, p_ip_address: clientIpAddress(request), p_country_code: geo.countryCode, p_region_code: geo.regionCode, p_city: geo.city, p_check_status: geo.status }); }
+        catch (error) { safeLog("warn", "session_network_context_capture_failed", { path: pathname, error: error instanceof Error ? error.message : "Unknown network-context failure" }); }
+      };
+      if (geo.status === "MISMATCH" || geo.status === "UNKNOWN") {
+        trace.decision = "SECURITY";
+        const rejected = await recordEvent(request, env, supplier, projectCode, respondentRef, "QUALITY_TERMINATE", "geo-security", isTest, { reasonCode: geo.status === "UNKNOWN" ? "GEO_COUNTRY_UNKNOWN" : "GEO_COUNTRY_MISMATCH", detectedCountry: geo.countryCode });
+        const result = await rejected.json().catch(() => null);
+        const conflict = entryConflict(result?.code);
+        if (conflict) return conflict;
+        trace.sessionId = result?.data?.sessionId;
+        if (trace.sessionId) await captureNetwork(trace.sessionId);
+        return supplier.security_terminate_url ? supplierExit(trace, supplier.security_terminate_url, projectCode, respondentRef, "QUALITY_TERMINATE", "SECURITY_EXIT") : help("The respondent location could not be verified for this project market.", 403);
       }
       routingStage = "eligibility lookup";
       // Eligibility rules, quota cells and the marketplace entry config are independent reads of
@@ -307,6 +337,8 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       if (!eligibility.eligible) {
         trace.decision = "INELIGIBLE";
         const start = await recordEvent(request, env, supplier, projectCode, respondentRef, "START", isTest ? "test-redirect" : "redirect", isTest, { ...sessionContext, ...networkRiskContext(request, env, isTest) });
+        const conflict = start.status === 409 ? entryConflict((await start.json()).code) : undefined;
+        if (conflict) return conflict;
         if (!start.ok) return help("The respondent session could not be started", 502, { stage: routingStage });
         await recordEvent(request, env, supplier, projectCode, respondentRef, "TERMINATE", `eligibility:${eligibility.failedRule ?? "rule"}`, isTest, { reasonCode: "ELIGIBILITY_SCREEN_OUT" });
         return supplier.terminate_url ? supplierExit(trace, supplier.terminate_url, projectCode, respondentRef, "TERMINATE", "INELIGIBLE_EXIT") : help(eligibility.reason ?? "The respondent is not eligible for this study", 200);
@@ -319,18 +351,24 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
         const quotaCells: QuotaCell[] = quotaRows.map((cell) => ({ id: cell.id, name: cell.name, targetQuota: cell.target_quota, priority: cell.priority, active: cell.active, conditions: (Array.isArray(cell.conditions) ? cell.conditions : []).map((condition) => { const value = condition as Record<string, unknown>; return { variableKey: String(value.variable_key ?? ""), operator: String(value.operator ?? "EQ") as EligibilityRule["operator"], values: Array.isArray(value.values) ? value.values.map(String) : [], required: value.required !== false, active: true }; }) }));
         const reservations = await serviceRpc<QuotaReservationRow>(env, "reserve_project_quota", { p_organization_id: supplier.organization_id, p_project_code: projectCode, p_supplier_id: supplier.id, p_respondent_ref: respondentRef, p_matching_cell_ids: matchingQuotaCellIds(quotaCells, answers) });
         if (!reservations[0]?.allowed) {
-        trace.decision = "QUOTA_FULL";
-          await recordEvent(request, env, supplier, projectCode, respondentRef, "QUOTA_FULL", `quota:${reservations[0]?.reason ?? "full"}`, false, { reasonCode: "QUOTA_FULL" });
+          const denied = entryConflict(reservations[0]?.reason);
+          if (denied) return denied;
+          trace.decision = "QUOTA_FULL";
+          const result = await recordEvent(request, env, supplier, projectCode, respondentRef, "QUOTA_FULL", `quota:${reservations[0]?.reason ?? "full"}`, false, { reasonCode: "QUOTA_FULL" });
+          const conflict = result.status === 409 ? entryConflict((await result.json()).code) : undefined;
+          if (conflict) return conflict;
           return supplier.quota_full_url ? supplierExit(trace, supplier.quota_full_url, projectCode, respondentRef, "QUOTA_FULL", "QUOTA_FULL_EXIT") : unavailable("The requested quota is full", 409);
         }
         reservationId = reservations[0].reservation_id;
       }
       routingStage = "respondent start";
       const start = await recordEvent(request, env, supplier, projectCode, respondentRef, "START", isTest ? "test-redirect" : "redirect", isTest, { ...sessionContext, ...networkRiskContext(request, env, isTest) });
-      const startBody = await start.json().catch(() => null) as { data?: { sessionId?: string } } | null;
+      const startBody = await start.json().catch(() => null) as { code?: string; data?: { sessionId?: string } } | null;
       trace.sessionId = startBody?.data?.sessionId;
-      if (!start.ok) { if (reservationId) await serviceRpc(env, "release_quota_reservation", { p_reservation_id: reservationId }).catch(() => []); return help("The respondent session could not be started", 502, { stage: routingStage }); }
-      const geo = geoEvidence(request, project.geo_security_enabled === true, project.project_markets.map((item) => item.country_code));
+      if (!start.ok) {
+        if (reservationId) await serviceRpc(env, "release_quota_reservation", { p_reservation_id: reservationId }).catch(() => []);
+        return entryConflict(startBody?.code) ?? help("The respondent session could not be started", 502, { stage: routingStage });
+      }
       const surveyTemplate = isTest ? project.test_survey_url || project.survey_url : project.survey_url;
       // Network-context capture, the open-HIGH-flag check and the outcome-token read depend only on
       // the session id, not on each other (capture does not raise fraud flags), so they overlap.
@@ -338,19 +376,10 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       // are captured and raised where the sequential code used to raise them. Capture finishes
       // before any further event is written.
       const sessionIdForReads = startBody?.data?.sessionId;
-      const proceeds = Boolean(sessionIdForReads) && geo.status !== "MISMATCH" && Boolean(surveyTemplate);
+      const proceeds = Boolean(sessionIdForReads) && Boolean(surveyTemplate);
       const flagsRead = proceeds ? settle(serviceRows<{ id: string }>(env, `/rest/v1/fraud_flags?select=id&session_id=eq.${sessionIdForReads}&status=eq.OPEN&severity=eq.HIGH&limit=1`)) : undefined;
       const tokenRead = proceeds ? settle(serviceRows<{ outcome_token: string }>(env, `/rest/v1/survey_sessions?select=outcome_token&id=eq.${encodeURIComponent(sessionIdForReads!)}&limit=1`)) : undefined;
-      if (sessionIdForReads) {
-        try { await serviceRpc(env, "capture_session_network_context", { p_session_id: sessionIdForReads, p_ip_address: clientIpAddress(request), p_country_code: geo.countryCode, p_region_code: geo.regionCode, p_city: geo.city, p_check_status: geo.status }); }
-        catch (error) { safeLog("warn", "session_network_context_capture_failed", { path: pathname, error: error instanceof Error ? error.message : "Unknown network-context failure" }); }
-      }
-      if (geo.status === "MISMATCH") {
-        trace.decision = "SECURITY";
-        if (reservationId) await serviceRpc(env, "release_quota_reservation", { p_reservation_id: reservationId }).catch(() => []);
-        await recordEvent(request, env, supplier, projectCode, respondentRef, "QUALITY_TERMINATE", "geo-security", isTest, { reasonCode: "GEO_COUNTRY_MISMATCH", detectedCountry: geo.countryCode });
-        return supplier.security_terminate_url ? supplierExit(trace, supplier.security_terminate_url, projectCode, respondentRef, "QUALITY_TERMINATE", "SECURITY_EXIT") : help("The respondent location does not match the project market", 403);
-      }
+      if (sessionIdForReads) await captureNetwork(sessionIdForReads);
       if (!surveyTemplate) {
         if (!isTest && reservationId) await serviceRpc(env, "release_quota_reservation", { p_reservation_id: reservationId }).catch(() => []);
         await recordEvent(request, env, supplier, projectCode, respondentRef, "ABANDON", "routing", isTest, { reasonCode: "CLIENT_SURVEY_URL_MISSING" });
@@ -402,7 +431,11 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
         destination = await adapterFor(marketplace.provider).buildEntryUrl(destination, marketplace.config, isValidSecretEnvName(secretEnv) ? (env as unknown as Record<string, string | undefined>)[secretEnv] : undefined);
       }
       routingStage = "client reached event";
-      await recordEvent(request, env, supplier, projectCode, respondentRef, "REACHED_CLIENT", isTest ? "test-redirect" : "redirect", isTest);
+      const reached = await recordEvent(request, env, supplier, projectCode, respondentRef, "REACHED_CLIENT", isTest ? "test-redirect" : "redirect", isTest);
+      if (!reached.ok) {
+        if (reservationId) await serviceRpc(env, "release_quota_reservation", { p_reservation_id: reservationId }).catch(() => []);
+        return help("The respondent session could not continue", reached.status === 409 ? 409 : 502, { stage: routingStage });
+      }
       const clientToken = first(project.clients)?.redirect_token;
       trace.extraHops = [{ hop: "CLIENT_REDIRECT", decision: "ROUTED", targetHost: hostOf(destination) }];
       return redirect(destination, clientToken ? { "set-cookie": routingSessionCookie(sessionId, clientToken) } : {});

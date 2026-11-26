@@ -59,7 +59,7 @@ function world(overrides = {}) {
     if (path === "rpc/capture_session_network_context") return Response.json(null);
     if (path === "marketplaces") return Response.json([]);
     if (path === "suppliers") return Response.json([state.supplier]);
-    if (path === "project_suppliers") return Response.json([{ id: "assignment-1", supplier_id: state.supplier.id, target_quota: 10, status: state.assignmentStatus, projects: { id: state.projectId, client_id: state.clientId, project_code: "ROP-88", status: state.projectStatus, survey_url: state.surveyUrl, test_survey_url: null, survey_parameters: [], clients: { redirect_token: clientToken }, project_markets: [{ country_code: "IN", language_code: "en" }] } }]);
+    if (path === "project_suppliers") return Response.json([{ id: "assignment-1", supplier_id: state.supplier.id, suppliers: state.supplier, target_quota: 10, status: state.assignmentStatus, projects: { id: state.projectId, client_id: state.clientId, project_code: "ROP-88", status: state.projectStatus, survey_url: state.surveyUrl, test_survey_url: null, survey_parameters: [], clients: { redirect_token: clientToken }, project_markets: [{ country_code: "IN", language_code: "en" }] } }]);
     if (path === "project_eligibility_rules") return Response.json(state.rules);
     if (path === "project_quota_cells") return Response.json(state.cells);
     if (path === "fraud_flags") return Response.json([]);
@@ -134,7 +134,9 @@ test("a paused project, assignment or supplier is refused on the very next click
 
     w.state.projectStatus = "PAUSED";
     let response = await click();
-    assert.match(response.headers.get("location"), /^https:\/\/panel\.example\.com\/term/);
+    assert.equal(response.status, 409);
+    assert.equal(response.headers.get("location"), null);
+    assert.match(await response.text(), /survey is currently unavailable/);
     assert.ok(!w.calls.includes("rpc/reserve_project_quota") && !w.calls.includes("rpc/ingest_survey_event"), "no quota or event for a paused project");
 
     w.state.projectStatus = "LIVE"; w.state.assignmentStatus = "PAUSED";
@@ -270,12 +272,13 @@ test("the quota reservation is released and the click refused when the START wri
   } finally { w.restore(); }
 });
 
-test("the quota reservation is released on a geo mismatch and no speculative reads are wasted", async () => {
+test("geo mismatch and missing edge location terminate before start or quota reservation", async () => {
   cache.invalidateConfigCache();
   const w = world({ clientId: "client-geo", projectId: "project-geo" });
   try {
     const path = `/r/supplier/${supplierToken}/live`;
-    const request = new Request(`https://router.example${path}?project=ROP-88&respondent=SUP-1`, { headers: { "x-vercel-ip-country": "US" } });
+    const request = new Request(`https://router.example${path}?project=ROP-88&respondent=SUP-1`);
+    Object.defineProperty(request, "cf", { value: { country: "US" } });
     const original = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
       const response = await original(input, init);
@@ -283,9 +286,34 @@ test("the quota reservation is released on a geo mismatch and no speculative rea
       return response;
     };
     const response = await handleRedirectApi(request, path, baseEnv);
-    globalThis.fetch = original;
     assert.equal(response.headers.get("location")?.startsWith("https://panel.example.com/sec"), true);
-    assert.deepEqual(w.rpcBodies.release, { p_reservation_id: "reservation-1" });
+    assert.deepEqual(w.events, ["QUALITY_TERMINATE"]);
+    assert.ok(!w.calls.includes("rpc/reserve_project_quota"));
     assert.ok(!w.calls.includes("fraud_flags") && !w.calls.includes("survey_sessions"), "no wasted reads on a geo mismatch");
+    const noLocation = new Request(`https://router.example${path}?project=ROP-88&respondent=SUP-2&mode=test&country=IN`, { headers: { "cf-ipcountry": "IN" } });
+    assert.match((await handleRedirectApi(noLocation, path, baseEnv)).headers.get("location"), /\/sec/);
+    const matching = new Request(`https://router.example${path}?project=ROP-88&respondent=SUP-3&mode=test`);
+    Object.defineProperty(matching, "cf", { value: { country: "IN" } });
+    assert.match((await handleRedirectApi(matching, path, baseEnv)).headers.get("location"), /\/s\?/);
+    assert.deepEqual(w.events, ["QUALITY_TERMINATE", "QUALITY_TERMINATE", "START", "REACHED_CLIENT"]);
+  } finally { w.restore(); }
+});
+
+test("every non-live project status blocks both traffic modes on masked and legacy links", async () => {
+  const w = world();
+  try {
+    for (const status of ["PENDING", "PAUSED", "ID_SUBMITTED", "INVOICED", "CLOSED"]) {
+      w.state.projectStatus = status;
+      for (const path of [`/r/supplier/${supplierToken}/live`, `/s/${supplierToken.slice(0, 8)}/live`, `/l/${sessionId}`]) {
+        for (const query of ["", "&mode=test"]) {
+          const response = await handleRedirectApi(new Request(`https://router.example${path}?project=ROP-88&arid=SUP-1${query}`), path, baseEnv);
+          assert.equal(response?.status, 409, `${status} on ${path}${query}`);
+          assert.equal(response.headers.get("location"), null);
+        }
+      }
+    }
+    assert.deepEqual(w.events, []);
+    assert.ok(!w.calls.includes("rpc/reserve_project_quota"));
+    assert.ok(!w.calls.includes("project_eligibility_rules"));
   } finally { w.restore(); }
 });
