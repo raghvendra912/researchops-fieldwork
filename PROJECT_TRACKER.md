@@ -96,6 +96,7 @@ Read PROJECT_TRACKER.md and README.md in the current workspace. Inspect the exis
 - READY for release review. Migration `059` repairs the client INSERT RETURNING RLS failure and exposes a tenant-scoped L24 count of successful live survey redirects over exactly the previous 24 hours. The count appears in Project Center, Project Details, CSV and workbook exports. A reused attempt reference cannot switch between live and test mode.
 - READY for release review. Migration `060` adds one saved invoice per project, created by an owner or admin after respondent IDs are submitted. Each invoice snapshots the client and project, totals and billable counts. Marketplace invoices use confirmed revenue, and both invoice paths exclude reversed deliveries. Invoicing provides a printable invoice and records the lifecycle change.
 - Current task is release review of `codex/fieldwork-controls-invoicing`. Next task is the approved production rollout of migrations `059` and `060` followed by an authenticated smoke test. Migration `059` reconciles any existing LIVE projects already at quota.
+- Release blocker. The implemented feature is committed locally as `a8aa234`. Automatic approval review blocked the GitHub push because sending the source to that destination requires explicit user authorization.
 
 ## Router entry latency (Phase 4) - 2026-11-02
 
