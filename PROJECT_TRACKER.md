@@ -91,10 +91,10 @@ Read PROJECT_TRACKER.md and README.md in the current workspace. Inspect the exis
 
 ### 2026-12-04 — Country survey links and completion quota
 
-- READY for release review. Each configured country has a distinct provider destination and its own masked supplier Live and Test links. The respondent parameter remains project-wide and the launch route assigns the same attempt RID on retries. Country and eligibility context come from the saved market selected by the link. Legacy shared links remain supported until a project enables country destinations.
+- DEPLOYED as `bb45ffa` after the user reported running migration `061` and authorized the push to GitHub `main`. Each configured country has a distinct provider destination and its own masked supplier Live and Test links. The respondent parameter remains project-wide and the launch route assigns the same attempt RID on retries. Country and eligibility context come from the saved market selected by the link. Legacy shared links remain supported until a project enables country destinations.
 - Complete quota is editable on the project for a single market and per country in Markets for multi-country projects. The project target is the sum of the country targets. Markets displays valid live completes, active reservations, and available slots. Project and supplier limits and the country limit are checked in the reservation transaction. Existing supplier caps remain separately configurable.
 - Fixed the broken migration `050` atomic creation call in `061` and removed the partial-write fallback for country links. Country URLs and quota edits preserve existing market link IDs. An already-admitted legacy attempt with matching country context can retain its reservation and RID when a country link is enabled.
-- Current task is the completed local implementation and test pass. The next release task is an authorized application rollout after applying migration `061`, followed by a signed-in smoke test with a disposable multi-country QA project.
+- Current task is the signed-in production smoke test with a disposable multi-country QA project. GitHub Actions and Vercel passed for `bb45ffa`, and the public health, Supabase readiness, and project creation page checks returned HTTP 200.
 
 ### 2026-11-26 — Fieldwork controls, client creation, and invoicing
 
@@ -887,6 +887,7 @@ Do not record secret values here. Mark only whether they are available.
 
 - 2026-12-04 — Country routing and complete quota. Final `npm test` passed 199 tests with six environment-gated Supabase checks skipped. TypeScript, application and test ESLint, and `git diff --check` passed. Four targeted Chromium scenarios passed, including mobile creation, duplicate-destination feedback, editable market targets and reflected counts, and country link display. A follow-up Chromium check verified the live template and generated test link on the clipboard.
 - 2026-12-04 — Replayed migrations `001`–`061` in isolated PostgreSQL. Verified atomic creation and rollback, tenant isolation, synced single-country target edits, stable market IDs on edit, separate country limits, legacy reservation and RID retention, callback replay, test and held complete exclusion, and automatic project pause when the rolled-up target is reached. Hosted and external survey provider verification remains pending.
+- 2026-12-04 — GitHub Actions run `47344600951` passed install, TypeScript, lint, and tests. Vercel deployment `54LCTAFnEoyX1hGU3zeuUtDd5xy7` completed. Production `/api/health` reported healthy, `/api/readiness` reported Supabase connected, and `/projects/new` served HTTP 200. Signed-in country routing and quota verification remain pending.
 
 - 2026-11-26 — Fieldwork controls and invoices. `npm test` passed 193 tests with six environment-gated Supabase checks skipped. The independent lower-model pass replayed all root migrations through `060` in isolated PostgreSQL. It reproduced and resolved the administrator client INSERT RETURNING error, and verified non-LIVE event rollback, held-complete auto-pause, L24 time bounds and tenant scope, geo editing with duplicate project codes, both test/live collision directions, and invoice amount, retry and reversal handling.
 - 2026-11-26 — TypeScript, ESLint across the application and tests, and `git diff --check` passed. Focused Chromium passed 8/8, including the client form, the revised Advanced tools list, the geo setting, invoice creation and print layout, and the workspace navigation retry. Three stale browser specifications were updated to check the existing APIs after the requested removal of their Advanced tools options.
@@ -1026,7 +1027,8 @@ Do not record secret values here. Mark only whether they are available.
 ### 2026-12-04 — Country survey links and completion quotas
 
 - Identified the shared URL state in the creation form and the split project and market quota values. Added independent country destinations, country-specific masked supplier links, and shared project RID mapping. Updated Project Details, Markets, supplier link dialogs, and exports.
-- Repaired the atomic project creation RPC call and aligned live project, supplier, and country quota enforcement with valid delivery. Completed the browser, Worker, and isolated PostgreSQL checks. Release remains pending migration `061` and application deployment.
+- Repaired the atomic project creation RPC call and aligned live project, supplier, and country quota enforcement with valid delivery. Completed the browser, Worker, and isolated PostgreSQL checks.
+- Pushed `bb45ffa` after the user reported running migration `061`. Verified the passing workflow, completed Vercel deployment, and public production smoke checks.
 
 ### 2026-11-26 — Project entry controls, client creation, L24, and invoicing
 
