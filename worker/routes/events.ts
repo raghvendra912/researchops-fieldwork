@@ -33,6 +33,7 @@ export async function ingestNormalizedEvent(body: NormalizedEvent, env: EventEnv
       const error = await response.json().catch(() => null) as { code?: string } | null;
       if (error?.code === "RO409") return Response.json({ error: "This survey is currently unavailable.", code: "PROJECT_NOT_LIVE" }, { status: 409 });
       if (error?.code === "RO411") return Response.json({ error: "Use a distinct respondent reference for live and test attempts.", code: "RESPONDENT_MODE_MISMATCH" }, { status: 409 });
+      if (error?.code === "RO412") return Response.json({ error: "Use the matching country-specific survey link.", code: "MARKET_MISMATCH" }, { status: 409 });
       throw new Error("Event RPC failed");
     }
     const rows = await response.json() as Array<{ session_id: string; event_id: string; created: boolean }>;

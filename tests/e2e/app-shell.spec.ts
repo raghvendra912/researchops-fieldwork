@@ -241,14 +241,14 @@ test("new project matches the compact survey-creation reference", async ({ page 
   test.setTimeout(60_000);
   await page.goto("/projects/new", { waitUntil: "domcontentloaded" });
   await waitForHydration(page);
-  const country = page.getByLabel("Country");
+  const country = page.getByLabel("Country", { exact: true });
   await expect(country.locator("option")).toHaveCount(250);
   await country.selectOption("JP");
   await expect(country).toHaveValue("JP");
   await page.getByRole("button", { name: "Add More Field" }).click();
-  await expect(page.getByLabel("Country")).toHaveCount(2);
+  await expect(country).toHaveCount(2);
   await page.getByRole("button", { name: "Remove market 2" }).click();
-  await expect(page.getByLabel("Country")).toHaveCount(1);
+  await expect(country).toHaveCount(1);
   await expect(page.getByLabel("Survey Name")).toBeVisible();
   await expect(page.getByLabel("Survey Multi Link")).toBeVisible();
   await expect(page.getByText("AI Pre-Screening Questions:", { exact: true })).toBeVisible();

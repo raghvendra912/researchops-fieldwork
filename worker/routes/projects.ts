@@ -1,5 +1,5 @@
 import { projects as mockProjects } from "../../src/features/projects/mockProjects";
-import type { Project, ProjectStatus } from "../../src/features/projects/project.types";
+import type { Project, ProjectMarket, ProjectStatus } from "../../src/features/projects/project.types";
 import { isSupabaseConfigured, SupabaseRequestError, supabaseJson, supabaseRequest, type SupabaseEnv } from "../lib/supabase";
 import { authorizationError, authorizeWorkspace, workspacePermissions } from "../lib/authorization";
 import { canTransition } from "../domain/project-lifecycle";
@@ -7,7 +7,7 @@ import { assignmentLaunchTemplate } from "../domain/routing-links";
 import { validCountryCodes, validLanguageCodes } from "../../src/lib/market-options";
 import { reconcileAbandoned } from "./analytics";
 import { getProjectCapabilities } from "../lib/project-authorization";
-import { automaticSurveyParameters, safeSurveyParameterName } from "../domain/survey-url";
+import { automaticSurveyParameters, countrySurveyError, safeSurveyParameterName } from "../domain/survey-url";
 
 export type ProjectApiEnv = SupabaseEnv & { SUPABASE_SERVICE_ROLE_KEY?: string };
 
@@ -43,12 +43,13 @@ type DatabaseProject = {
   created_at: string;
   updated_at?: string;
   clients: { name: string; code?: string | null } | { name: string; code?: string | null }[] | null;
-  project_markets: { country_code: string }[] | null;
+  project_markets: { country_code: string; survey_url?: string | null }[] | null;
 };
 
 type ProjectSortKey = "createdAt" | "code" | "name" | "status" | "cpi";
 type SortDirection = "asc" | "desc";
-type ProjectMarket = { id?: string; countryCode: string; languageCode: string; targetQuota: number; expectedLoiMinutes: number; expectedIr: number };
+type MarketLinkRow = { id: string; country_code: string; survey_url: string | null };
+type DatabaseMarket = MarketLinkRow & { language_code: string; target_quota: number; expected_loi_minutes: number; expected_ir: number | string; completes?: number; reserved?: number; remaining?: number };
 type SupplierAssignment = { id?: string; supplierId: string; supplierName?: string; supplierProjectId: string; supplierCpi: number; targetQuota: number; status: "PENDING" | "ACTIVE" | "PAUSED" | "CLOSED" };
 type ProjectMetrics = { project_code: string; starts: number; reached: number; completes: number; terminates: number; over_quota: number; quality_term: number; abandons: number; in_progress: number; live_hits_l24?: number; incidence_rate: number | string | null; conversion_rate: number | string | null; abandon_rate: number | string | null; average_duration_seconds: number | null; last_event_at: string | null; last_complete_at: string | null; test_starts?: number; test_completes?: number; test_terminates?: number; test_over_quota?: number; test_quality_term?: number };
 
@@ -148,6 +149,8 @@ function toProject(row: DatabaseProject, metrics?: ProjectMetrics): Project {
     clientPo: row.client_po ?? "",
     market: (countryNames[countryCode] ?? countryCode) || "Not set",
     marketCountryCode: countryCode,
+    marketCount: row.project_markets?.length ?? 0,
+    hasCountrySurveyLinks: row.project_markets?.some((market) => Boolean(market.survey_url)) ?? false,
     type: row.project_type ?? "Not set",
     manager: row.project_manager_name || managerName(row.project_managers),
     secondaryManager: row.secondary_manager ? managerName(row.secondary_manager) : "",
@@ -269,14 +272,16 @@ function parseCreatePayload(payload: Record<string, unknown> | null) {
   const markets = suppliedMarkets ?? [{ countryCode: String(payload.countryCode ?? "IN").trim().toUpperCase(), languageCode: String(payload.languageCode ?? "en").trim().toLowerCase(), targetQuota: legacyQuota, expectedLoiMinutes: legacyLoi, expectedIr: legacyIncidence }];
   const firstMarket = markets[0];
   const quota = markets.reduce((total, market) => total + Number(market.targetQuota), 0);
-  if (!Number.isInteger(quota) || quota < 1 || !Number.isFinite(clientCpi) || clientCpi < 0
+  if (!Number.isInteger(quota) || quota < 1 || quota > 2147483647 || !Number.isFinite(clientCpi) || clientCpi < 0
     || !firstMarket || !validCountryCodes.has(firstMarket.countryCode) || !validLanguageCodes.has(firstMarket.languageCode)
     || (!suppliedMarkets && ((legacyLoi !== null && (!Number.isInteger(legacyLoi) || legacyLoi < 1)) || (legacyIncidence !== null && (!Number.isFinite(legacyIncidence) || legacyIncidence < 0 || legacyIncidence > 100))))) return null;
   const urls = [payload.surveyUrl, payload.testSurveyUrl].map((value) => String(value ?? "").trim());
   if (urls.some((value) => value && (!/^https?:\/\//i.test(value) || value.length > 2048))) return null;
   const respondentVariable = safeSurveyParameterName(payload.respondentVariable);
   if (payload.addAutomaticParameters !== false && payload.respondentVariable && !respondentVariable) return null;
-  const surveyParameters = payload.addAutomaticParameters === false ? [] : automaticSurveyParameters(urls[0], respondentVariable || undefined);
+  if (suppliedMarkets && countrySurveyError(suppliedMarkets, respondentVariable, markets.length > 1)) return null;
+  const countryLinks = suppliedMarkets?.some((market) => market.surveyUrl);
+  const surveyParameters = payload.addAutomaticParameters === false ? [] : countryLinks ? automaticSurveyParameters("", respondentVariable || "rid") : automaticSurveyParameters(urls[0], respondentVariable || undefined);
   const supplierAssignments = Array.isArray(payload.supplierAssignments) ? payload.supplierAssignments.map((value) => { const item = value as Record<string, unknown>; return { name: String(item.name ?? "").trim(), supplier_cpi: Number(item.supplierCpi ?? 0) }; }) : [];
   if (supplierAssignments.length > 100 || supplierAssignments.some((item) => !item.name || !Number.isFinite(item.supplier_cpi) || item.supplier_cpi < 0) || new Set(supplierAssignments.map((item) => item.name.toLowerCase())).size !== supplierAssignments.length) return null;
   const questions = Array.isArray(payload.prescreeningQuestions) ? payload.prescreeningQuestions.slice(0, 5).map((value) => { const item = value as Record<string, unknown>; return { question: String(item.question ?? "").trim().slice(0, 500), answerType: String(item.answerType ?? "SINGLE_SELECT").trim().slice(0, 40) }; }).filter((item) => item.question) : [];
@@ -297,6 +302,7 @@ function parseCreatePayload(payload: Record<string, unknown> | null) {
     p_survey_url: urls[0] || null, p_test_survey_url: urls[1] || null, p_survey_parameters: surveyParameters,
     geoSecurityEnabled: payload.geoSecurityEnabled === true,
     referenceSetup: { segment: String(payload.segment ?? "").trim().slice(0, 120) || null, survey_multi_link: payload.surveyMultiLink === true, campaign_banner: payload.campaignBanner === "SHOW" ? "SHOW" : "HIDE", security_controls: securityControls, prescreening_questions: questions },
+    endDate: dateValue(String(payload.endDate ?? "")) || null,
     markets,
   };
 }
@@ -306,7 +312,7 @@ function parseUpdatePayload(payload: Record<string, unknown> | null) {
   const quota = Number(payload.quota);
   const clientCpi = Number(payload.clientCpi);
   const endDate = dateValue(String(payload.endDate ?? "")) || null;
-  if (!Number.isFinite(quota) || quota < 1 || !Number.isFinite(clientCpi) || clientCpi < 0) return null;
+  if (!Number.isInteger(quota) || quota < 1 || quota > 2147483647 || !Number.isFinite(clientCpi) || clientCpi < 0) return null;
   return {
     p_project_name: payload.projectName.trim(), p_client_po: String(payload.clientPo ?? "").trim(),
     p_project_type: String(payload.type ?? "").trim(), p_category: String(payload.category ?? "").trim(),
@@ -322,16 +328,31 @@ function requestedTransition(payload: Record<string, unknown> | null) {
 function parseMarkets(payload: Record<string, unknown> | null): ProjectMarket[] | null {
   if (!payload || !Array.isArray(payload.markets) || payload.markets.length < 1 || payload.markets.length > 50) return null;
   const markets = payload.markets.map((value) => {
-    const market = value as Record<string, unknown>;
-    return { countryCode: String(market.countryCode ?? "").trim().toUpperCase(), languageCode: String(market.languageCode ?? "").trim().toLowerCase(), targetQuota: Number(market.targetQuota), expectedLoiMinutes: Number(market.expectedLoiMinutes), expectedIr: Number(market.expectedIr) };
+    const market = (value ?? {}) as Record<string, unknown>;
+    return { countryCode: String(market.countryCode ?? "").trim().toUpperCase(), languageCode: String(market.languageCode ?? "").trim().toLowerCase(), targetQuota: Number(market.targetQuota), expectedLoiMinutes: Number(market.expectedLoiMinutes), expectedIr: market.expectedIr === "" || market.expectedIr == null ? NaN : Number(market.expectedIr), surveyUrl: String(market.surveyUrl ?? "").trim().replace(/^https?:/i, (protocol) => protocol.toLowerCase()) };
   });
   const valid = markets.every((market) => validCountryCodes.has(market.countryCode) && validLanguageCodes.has(market.languageCode) && Number.isInteger(market.targetQuota) && market.targetQuota > 0 && Number.isInteger(market.expectedLoiMinutes) && market.expectedLoiMinutes > 0 && Number.isFinite(market.expectedIr) && market.expectedIr >= 0 && market.expectedIr <= 100);
-  const keys = new Set(markets.map((market) => `${market.countryCode}:${market.languageCode}`));
-  return valid && keys.size === markets.length ? markets : null;
+  return valid && markets.reduce((sum, market) => sum + market.targetQuota, 0) <= 2147483647 && !countrySurveyError(markets) ? markets : null;
 }
 
-function marketRow(row: { id?: string; country_code: string; language_code: string; target_quota: number; expected_loi_minutes: number; expected_ir: number | string }) {
-  return { id: row.id, countryCode: row.country_code, languageCode: row.language_code, targetQuota: row.target_quota, expectedLoiMinutes: row.expected_loi_minutes, expectedIr: Number(row.expected_ir) };
+function marketRow(row: DatabaseMarket): ProjectMarket {
+  return { id: row.id, countryCode: row.country_code, languageCode: row.language_code, targetQuota: row.target_quota, expectedLoiMinutes: row.expected_loi_minutes, expectedIr: Number(row.expected_ir), surveyUrl: row.survey_url ?? "", completes: row.completes, reserved: row.reserved, remaining: row.remaining };
+}
+
+function supplierSurveyLinks(origin: string | undefined, assignmentId: string | undefined, markets: MarketLinkRow[] = []) {
+  const countryLinks = origin && assignmentId ? markets.filter((market) => market.survey_url).map((market) => {
+    const liveLink = assignmentLaunchTemplate(origin, assignmentId, market.id);
+    return { countryCode: market.country_code, liveLink, testLink: `${liveLink}&mode=test` };
+  }) : [];
+  const liveLink = countryLinks.length && markets.length > 1 ? "" : countryLinks[0]?.liveLink ?? (origin && assignmentId ? assignmentLaunchTemplate(origin, assignmentId) : "");
+  return { countryLinks, liveLink, testLink: liveLink ? `${liveLink}&mode=test` : "", shortLink: liveLink };
+}
+
+async function projectCountryMarkets(env: SupabaseEnv, authorization: string, organizationId: string, code: string) {
+  const rows = await supabaseJson<DatabaseMarket[]>(env, "/rest/v1/rpc/read_project_country_markets", authorization, {
+    method: "POST", body: JSON.stringify({ p_organization_id: organizationId, p_project_code: code }),
+  });
+  return rows.map(marketRow);
 }
 
 function parseAssignments(payload: Record<string, unknown> | null): SupplierAssignment[] | null {
@@ -345,12 +366,9 @@ function parseAssignments(payload: Record<string, unknown> | null): SupplierAssi
   return valid && new Set(assignments.map((item) => item.supplierId)).size === assignments.length ? assignments : null;
 }
 
-function assignmentRow(row: { id?: string; supplier_id: string; supplier_project_id: string | null; supplier_cpi: number | string; target_quota: number; status: SupplierAssignment["status"]; suppliers?: { name: string; redirect_token?: string; redirect_mode?: string } | { name: string; redirect_token?: string; redirect_mode?: string }[] | null; supplier_name?: string; test_starts?: number; test_completes?: number; test_terminates?: number; test_over_quota?: number; test_quality_term?: number; starts?: number; reached?: number; completes?: number; terminates?: number; over_quota?: number; quality_term?: number; incidence_rate?: number | string | null; conversion_rate?: number | string | null; cost?: number | string }, origin?: string) {
+function assignmentRow(row: { id?: string; supplier_id: string; supplier_project_id: string | null; supplier_cpi: number | string; target_quota: number; status: SupplierAssignment["status"]; suppliers?: { name: string; redirect_token?: string; redirect_mode?: string } | { name: string; redirect_token?: string; redirect_mode?: string }[] | null; supplier_name?: string; test_starts?: number; test_completes?: number; test_terminates?: number; test_over_quota?: number; test_quality_term?: number; starts?: number; reached?: number; completes?: number; terminates?: number; over_quota?: number; quality_term?: number; incidence_rate?: number | string | null; conversion_rate?: number | string | null; cost?: number | string }, origin?: string, markets?: MarketLinkRow[]) {
   const relation = Array.isArray(row.suppliers) ? row.suppliers[0] : row.suppliers;
-  // Tool-only routing: every new project gets its supplier links from this
-  // helper, never from hand-written URLs scattered across the UI.
-  const liveLink = origin && row.id ? assignmentLaunchTemplate(origin, row.id) : "";
-  return { id: row.id, supplierId: row.supplier_id, supplierName: row.supplier_name ?? relation?.name ?? "Supplier", supplierProjectId: row.supplier_project_id ?? "", supplierCpi: Number(row.supplier_cpi), targetQuota: row.target_quota, status: row.status, redirectMode: relation?.redirect_mode ?? "STATIC", testLink: liveLink ? `${liveLink}&mode=test` : "", liveLink, testStarts: row.test_starts ?? 0, testCompletes: row.test_completes ?? 0, testTerminates: row.test_terminates ?? 0, testOverQuota: row.test_over_quota ?? 0, testQualityTerm: row.test_quality_term ?? 0, starts: row.starts ?? 0, reached: row.reached ?? 0, completes: row.completes ?? 0, terminates: row.terminates ?? 0, overQuota: row.over_quota ?? 0, qualityTerm: row.quality_term ?? 0, incidenceRate: Number(row.incidence_rate ?? 0), conversionRate: Number(row.conversion_rate ?? 0), cost: Number(row.cost ?? 0) };
+  return { id: row.id, supplierId: row.supplier_id, supplierName: row.supplier_name ?? relation?.name ?? "Supplier", supplierProjectId: row.supplier_project_id ?? "", supplierCpi: Number(row.supplier_cpi), targetQuota: row.target_quota, status: row.status, redirectMode: relation?.redirect_mode ?? "STATIC", ...supplierSurveyLinks(origin, row.id, markets), testStarts: row.test_starts ?? 0, testCompletes: row.test_completes ?? 0, testTerminates: row.test_terminates ?? 0, testOverQuota: row.test_over_quota ?? 0, testQualityTerm: row.test_quality_term ?? 0, starts: row.starts ?? 0, reached: row.reached ?? 0, completes: row.completes ?? 0, terminates: row.terminates ?? 0, overQuota: row.over_quota ?? 0, qualityTerm: row.quality_term ?? 0, incidenceRate: Number(row.incidence_rate ?? 0), conversionRate: Number(row.conversion_rate ?? 0), cost: Number(row.cost ?? 0) };
 }
 
 const databaseSortColumns: Record<ProjectSortKey, string> = { createdAt: "created_at", code: "project_code", name: "project_name", status: "status", cpi: "client_cpi" };
@@ -361,7 +379,7 @@ function ownershipSchemaUnavailable(error: unknown) {
 }
 
 function projectSelect(clientRelation: string, ownership: boolean) {
-  const base = `id,project_code,project_name,client_po,project_type,category,project_manager_id,project_manager_name,status,client_cpi,quota,start_date,end_date,survey_url,test_survey_url,survey_parameters,security_terminate_url,geo_security_enabled,segment,survey_multi_link,campaign_banner,security_controls,prescreening_questions,created_at,updated_at,${clientRelation},project_managers:user_profiles!projects_manager_profile_fkey(display_name),project_markets(country_code)`;
+  const base = `id,project_code,project_name,client_po,project_type,category,project_manager_id,project_manager_name,status,client_cpi,quota,start_date,end_date,survey_url,test_survey_url,survey_parameters,security_terminate_url,geo_security_enabled,segment,survey_multi_link,campaign_banner,security_controls,prescreening_questions,created_at,updated_at,${clientRelation},project_managers:user_profiles!projects_manager_profile_fkey(display_name),project_markets(country_code,survey_url)`;
   return ownership ? `${base},secondary_project_manager_id,sales_person_id,secondary_manager:user_profiles!projects_secondary_project_manager_id_fkey(display_name),sales_owner:user_profiles!projects_sales_person_id_fkey(display_name)` : base;
 }
 
@@ -519,10 +537,10 @@ export async function handleProjectsApi(request: Request, pathname: string, env:
       const codes = (new URL(request.url).searchParams.get("codes") ?? "").split(",").map((code) => code.trim().toUpperCase()).filter((code) => /^[A-Z]{2,10}-[A-Z0-9-]+$/.test(code)).slice(0, 100);
       if (!codes.length) return Response.json({ data: [] });
       const canExportLinks = workspacePermissions.operate.includes(access.membership.role as "OWNER" | "ADMIN" | "PM"); const supplierFields = canExportLinks ? "name,redirect_token,redirect_mode" : "name,redirect_mode";
-      type SpecRow = { id: string; project_code: string; survey_url: string | null; test_survey_url: string | null; survey_parameters: unknown; project_markets: Array<{ country_code: string; language_code: string; target_quota: number; expected_loi_minutes: number; expected_ir: number | string }>; project_suppliers: Array<{ id: string; supplier_project_id: string | null; supplier_cpi: number | string; target_quota: number; status: string; suppliers: { name: string; redirect_mode: string } | { name: string; redirect_mode: string }[] }>; project_eligibility_rules: Array<{ variable_key: string; operator: string; values: string[]; required: boolean; active: boolean; sort_order: number }>; project_quota_cells: Array<{ id: string; name: string; target_quota: number; priority: number; active: boolean; conditions: unknown }> };
-      const rows = await supabaseJson<SpecRow[]>(env, `/rest/v1/projects?select=id,project_code,survey_url,test_survey_url,survey_parameters,project_markets(country_code,language_code,target_quota,expected_loi_minutes,expected_ir),project_suppliers(id,supplier_project_id,supplier_cpi,target_quota,status,suppliers(${supplierFields})),project_eligibility_rules(variable_key,operator,values,required,active,sort_order),project_quota_cells(id,name,target_quota,priority,active,conditions)&project_code=in.(${codes.join(",")})`, access.authorization);
+      type SpecRow = { id: string; project_code: string; survey_url: string | null; test_survey_url: string | null; survey_parameters: unknown; project_markets: DatabaseMarket[]; project_suppliers: Array<{ id: string; supplier_project_id: string | null; supplier_cpi: number | string; target_quota: number; status: string; suppliers: { name: string; redirect_mode: string } | { name: string; redirect_mode: string }[] }>; project_eligibility_rules: Array<{ variable_key: string; operator: string; values: string[]; required: boolean; active: boolean; sort_order: number }>; project_quota_cells: Array<{ id: string; name: string; target_quota: number; priority: number; active: boolean; conditions: unknown }> };
+      const rows = await supabaseJson<SpecRow[]>(env, `/rest/v1/projects?select=id,project_code,survey_url,test_survey_url,survey_parameters,project_markets(id,country_code,language_code,target_quota,expected_loi_minutes,expected_ir,survey_url),project_suppliers(id,supplier_project_id,supplier_cpi,target_quota,status,suppliers(${supplierFields})),project_eligibility_rules(variable_key,operator,values,required,active,sort_order),project_quota_cells(id,name,target_quota,priority,active,conditions)&project_code=in.(${codes.join(",")})`, access.authorization);
       const projectIds = rows.map((row) => row.id); const quotaMetrics = projectIds.length ? await supabaseJson<Array<{ quota_cell_id: string; completes: number; reserved: number; remaining: number }>>(env, `/rest/v1/project_quota_cell_metrics?select=quota_cell_id,completes,reserved,remaining&project_id=in.(${projectIds.join(",")})`, access.authorization) : []; const quotaByCell = new Map(quotaMetrics.map((item) => [item.quota_cell_id, item])); const origin = new URL(request.url).origin;
-      const data = rows.map((row) => ({ projectCode: row.project_code, liveSurveyUrl: row.survey_url ?? "", testSurveyUrl: row.test_survey_url ?? "", surveyParameters: Array.isArray(row.survey_parameters) ? row.survey_parameters : [], markets: row.project_markets.map((market) => ({ countryCode: market.country_code, languageCode: market.language_code, targetQuota: market.target_quota, expectedLoiMinutes: market.expected_loi_minutes, expectedIr: Number(market.expected_ir) })), suppliers: row.project_suppliers.map((assignment) => { const supplier = Array.isArray(assignment.suppliers) ? assignment.suppliers[0] : assignment.suppliers; const liveLink = assignmentLaunchTemplate(origin, assignment.id); return { supplierName: supplier?.name ?? "Supplier", supplierProjectId: assignment.supplier_project_id ?? "", supplierCpi: Number(assignment.supplier_cpi), targetQuota: assignment.target_quota, status: assignment.status, redirectMode: supplier?.redirect_mode ?? "", testLink: `${liveLink}&mode=test`, liveLink, shortLink: liveLink }; }), eligibilityRules: row.project_eligibility_rules.map((rule) => ({ variableKey: rule.variable_key, operator: rule.operator, values: rule.values, required: rule.required, active: rule.active, sortOrder: rule.sort_order })), quotaCells: row.project_quota_cells.map((cell) => ({ name: cell.name, targetQuota: cell.target_quota, priority: cell.priority, active: cell.active, conditions: cell.conditions, ...quotaByCell.get(cell.id) })) }));
+      const data = rows.map((row) => ({ projectCode: row.project_code, liveSurveyUrl: row.survey_url ?? "", testSurveyUrl: row.test_survey_url ?? "", surveyParameters: Array.isArray(row.survey_parameters) ? row.survey_parameters : [], markets: row.project_markets.map(marketRow), suppliers: row.project_suppliers.map((assignment) => { const supplier = Array.isArray(assignment.suppliers) ? assignment.suppliers[0] : assignment.suppliers; return { supplierName: supplier?.name ?? "Supplier", supplierProjectId: assignment.supplier_project_id ?? "", supplierCpi: Number(assignment.supplier_cpi), targetQuota: assignment.target_quota, status: assignment.status, redirectMode: supplier?.redirect_mode ?? "", ...supplierSurveyLinks(origin, assignment.id, row.project_markets) }; }), eligibilityRules: row.project_eligibility_rules.map((rule) => ({ variableKey: rule.variable_key, operator: rule.operator, values: rule.values, required: rule.required, active: rule.active, sortOrder: rule.sort_order })), quotaCells: row.project_quota_cells.map((cell) => ({ name: cell.name, targetQuota: cell.target_quota, priority: cell.priority, active: cell.active, conditions: cell.conditions, ...quotaByCell.get(cell.id) })) }));
       return Response.json({ data, meta: { source: "supabase" } }, { headers: { "cache-control": "private, no-store" } });
     }
     if (pathname === "/api/projects" && request.method === "GET") {
@@ -537,7 +555,7 @@ export async function handleProjectsApi(request: Request, pathname: string, env:
       if (!access.ok) return authorizationError(access);
       const payload = parseCreatePayload(await request.json().catch(() => null) as Record<string, unknown> | null);
       if (!payload || !payload.p_client_name) return Response.json({ error: "Valid project name, client, quota and CPI are required" }, { status: 400 });
-      const { geoSecurityEnabled, referenceSetup, markets, ...createPayload } = payload;
+      const { geoSecurityEnabled, referenceSetup, markets, endDate, ...createPayload } = payload;
       let created: { project_id: string; project_code: string; status: ProjectStatus } | undefined;
 
       try {
@@ -561,12 +579,14 @@ export async function handleProjectsApi(request: Request, pathname: string, env:
               p_supplier_assignments: createPayload.p_supplier_assignments,
               p_markets: markets,
               p_geo_security_enabled: Boolean(geoSecurityEnabled),
-              p_reference_setup: referenceSetup,
+              p_reference_setup: { ...referenceSetup, end_date: endDate },
             }),
           }
         );
         created = atomicRows[0];
-      } catch {
+      } catch (error) {
+        const missingAtomicFunction = error instanceof SupabaseRequestError && ["PGRST202", "42883"].includes(error.code ?? "");
+        if (!missingAtomicFunction || markets.some((market) => "surveyUrl" in market && market.surveyUrl)) throw error;
         const rows = await supabaseJson<Array<{ project_id: string; project_code: string; status: ProjectStatus }>>(env, "/rest/v1/rpc/create_project_with_market_v4", access.authorization, { method: "POST", body: JSON.stringify(createPayload) });
         created = rows[0];
         if (!created) throw new Error("Supabase did not return the created project");
@@ -605,8 +625,8 @@ export async function handleProjectsApi(request: Request, pathname: string, env:
     if (marketsMatch && request.method === "GET") {
       const access = await authorizeWorkspace(request, env, workspacePermissions.read);
       if (!access.ok) return authorizationError(access);
-      const rows = await supabaseJson<Array<{ id: string; country_code: string; language_code: string; target_quota: number; expected_loi_minutes: number; expected_ir: number | string }>>(env, `/rest/v1/project_markets?select=id,country_code,language_code,target_quota,expected_loi_minutes,expected_ir,projects!inner(project_code)&projects.project_code=eq.${encodeURIComponent(marketsMatch[1].toUpperCase())}&order=country_code.asc,language_code.asc`, access.authorization);
-      return Response.json({ data: rows.map(marketRow), meta: { source: "supabase" } });
+      const data = await projectCountryMarkets(env, access.authorization, access.membership.organization_id, marketsMatch[1]);
+      return Response.json({ data, meta: { source: "supabase" } }, { headers: { "cache-control": "private, no-store" } });
     }
     if (marketsMatch && request.method === "PUT") {
       const access = await authorizeWorkspace(request, env, workspacePermissions.operate);
@@ -614,9 +634,16 @@ export async function handleProjectsApi(request: Request, pathname: string, env:
       const capability = await getProjectCapabilities(env, access.authorization, marketsMatch[1]);
       if (!capability?.can_operate) return Response.json({ error: "Project editor access is required" }, { status: 403 });
       const markets = parseMarkets(await request.json().catch(() => null) as Record<string, unknown> | null);
-      if (!markets) return Response.json({ error: "Valid, unique market rows are required" }, { status: 400 });
-      const rows = await supabaseJson<Array<{ id: string; country_code: string; language_code: string; target_quota: number; expected_loi_minutes: number; expected_ir: number | string }>>(env, "/rest/v1/rpc/replace_project_markets", access.authorization, { method: "POST", body: JSON.stringify({ p_project_code: marketsMatch[1].toUpperCase(), p_markets: markets.map((market) => ({ country_code: market.countryCode, language_code: market.languageCode, target_quota: market.targetQuota, expected_loi_minutes: market.expectedLoiMinutes, expected_ir: market.expectedIr })) }) });
-      return Response.json({ data: rows.map(marketRow), meta: { source: "supabase" } });
+      if (!markets) return Response.json({ error: "Enter one row per country with a valid target and distinct survey destinations." }, { status: 400 });
+      const code = marketsMatch[1].toUpperCase();
+      const organizationId = access.membership.organization_id;
+      const rows = await supabaseJson<Array<{ id: string }>>(env, `/rest/v1/projects?select=id&organization_id=eq.${encodeURIComponent(organizationId)}&project_code=eq.${encodeURIComponent(code)}&limit=1`, access.authorization);
+      if (!rows[0]) return Response.json({ error: "Project not found" }, { status: 404 });
+      await supabaseRequest(env, "/rest/v1/rpc/save_project_country_markets", access.authorization, {
+        method: "POST", body: JSON.stringify({ p_project_id: rows[0].id, p_markets: markets }),
+      });
+      const data = await projectCountryMarkets(env, access.authorization, organizationId, code);
+      return Response.json({ data, meta: { source: "supabase" } });
     }
     const assignmentsMatch = pathname.match(/^\/api\/projects\/([A-Z]{2,10}-[A-Z0-9-]+)\/suppliers$/i);
     if (assignmentsMatch && request.method === "GET") {
@@ -624,7 +651,7 @@ export async function handleProjectsApi(request: Request, pathname: string, env:
       if (!access.ok) return authorizationError(access);
       const projectCode = assignmentsMatch[1].toUpperCase();
       const capability = await getProjectCapabilities(env, access.authorization, projectCode); const supplierFields = capability?.can_operate ? "name,redirect_token,redirect_mode" : "name,redirect_mode";
-      const rows = await supabaseJson<Array<{ id: string; supplier_id: string; supplier_project_id: string | null; supplier_cpi: number | string; target_quota: number; status: SupplierAssignment["status"]; suppliers: { name: string; redirect_token?: string; redirect_mode?: string } | { name: string; redirect_token?: string; redirect_mode?: string }[]; projects: { project_code: string } }>>(env, `/rest/v1/project_suppliers?select=id,supplier_id,supplier_project_id,supplier_cpi,target_quota,status,suppliers(${supplierFields}),projects!inner(project_code)&projects.project_code=eq.${encodeURIComponent(projectCode)}&order=created_at.asc`, access.authorization);
+      const rows = await supabaseJson<Array<{ id: string; supplier_id: string; supplier_project_id: string | null; supplier_cpi: number | string; target_quota: number; status: SupplierAssignment["status"]; suppliers: { name: string; redirect_token?: string; redirect_mode?: string } | { name: string; redirect_token?: string; redirect_mode?: string }[]; projects: { project_code: string; project_markets?: MarketLinkRow[] } }>>(env, `/rest/v1/project_suppliers?select=id,supplier_id,supplier_project_id,supplier_cpi,target_quota,status,suppliers(${supplierFields}),projects!inner(project_code,project_markets(id,country_code,survey_url))&projects.project_code=eq.${encodeURIComponent(projectCode)}&order=created_at.asc`, access.authorization);
       let metricRows: Array<{ supplier_id: string; test_starts?: number; starts: number; reached: number; completes: number; terminates: number; over_quota: number; quality_term: number; incidence_rate: number | string | null; cost: number | string }>;
       try {
         metricRows = await supabaseJson(env, `/rest/v1/project_supplier_event_metrics?select=supplier_id,test_starts,test_completes,test_terminates,test_over_quota,test_quality_term,starts,reached,completes,terminates,over_quota,quality_term,incidence_rate,conversion_rate,cost&project_code=eq.${encodeURIComponent(projectCode)}`, access.authorization);
@@ -634,7 +661,7 @@ export async function handleProjectsApi(request: Request, pathname: string, env:
         metricRows = await supabaseJson(env, `/rest/v1/project_supplier_event_metrics?select=supplier_id,starts,reached,completes,terminates,over_quota,quality_term,incidence_rate,cost&project_code=eq.${encodeURIComponent(projectCode)}`, access.authorization);
       }
       const metrics = new Map(metricRows.map((row) => [row.supplier_id, row]));
-      return Response.json({ data: rows.map((row) => assignmentRow({ ...row, ...metrics.get(row.supplier_id) }, capability?.can_operate ? new URL(request.url).origin : undefined)), meta: { source: "supabase", canOperate: capability?.can_operate === true } });
+      return Response.json({ data: rows.map((row) => assignmentRow({ ...row, ...metrics.get(row.supplier_id) }, capability?.can_operate ? new URL(request.url).origin : undefined, row.projects?.project_markets)), meta: { source: "supabase", canOperate: capability?.can_operate === true } });
     }
     if (assignmentsMatch && request.method === "PUT") {
       const access = await authorizeWorkspace(request, env, workspacePermissions.operate);
@@ -673,6 +700,7 @@ export async function handleProjectsApi(request: Request, pathname: string, env:
   } catch (error) {
     const databaseError = error instanceof SupabaseRequestError ? error : null;
     if (databaseError?.code === "RO410") return Response.json({ error: "The project has reached its quota. Increase the target before resuming fieldwork." }, { status: 409 });
+    if (databaseError?.code === "RO422") return Response.json({ error: databaseError.detail ?? "Check the project quota and market settings." }, { status: 422 });
     console.error("project_database_request_failed", { pathname, status: databaseError?.status, code: databaseError?.code, message: error instanceof Error ? error.message : "Unknown error" });
     const reference = databaseError?.code ? ` (${databaseError.code})` : "";
     const message = databaseError?.status === 404

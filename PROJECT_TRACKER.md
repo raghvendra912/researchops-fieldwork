@@ -2,7 +2,7 @@
 
 > This file is the single source of truth for project progress. Read it before making changes and update it before ending every development session.
 
-Last updated: 2026-11-26
+Last updated: 2026-12-04
 Current milestone: Fieldwork intelligence and operational workbook — plus whole-tool Project Center UI system
 Overall state: GitHub `main` contains the screenshot-aligned Project Center, two-ID client/supplier handoff, commit `fa1fee3` (centralized routing links, `?diagnose=1` help, `node scripts/check-route.mjs`, routing columns in the Project Center CSV), and the QA routing scripts. Vercel CLI access was recovered: the `researchops-fieldwork` project is reachable, production serves `https://www.asrv.co.in` with health and readiness OK. A full hosted end-to-end routing proof ran against production using a fresh anonymous signup, its own client/supplier/project (`ROP-1141`): supplier live hit returned 302 to the survey with a new session UUID as `RID` plus per-session outcome URLs, the client complete return resolved the UUID and sent the supplier's original reference back in its own redirect parameters, the respondent row reached `COMPLETE` with duration captured, and a replayed outcome callback stayed idempotent. Hosted routing is therefore independently proven. Migration `038` ownership proofs and the `039` capability RPC probe remain pending. Local `docker` is not resolvable on PATH, so local database verification is unavailable.
 
@@ -88,6 +88,13 @@ Read PROJECT_TRACKER.md and README.md in the current workspace. Inspect the exis
 - Next task: browser-verify the updated editor in an authenticated hosted release after deployment; Decipium must configure its terminal redirects to the generated ResearchOps outcome URLs (or equivalent `rid` client-return links) before real respondents can automatically return from the external survey.
 
 ## Current focus
+
+### 2026-12-04 — Country survey links and completion quota
+
+- READY for release review. Each configured country has a distinct provider destination and its own masked supplier Live and Test links. The respondent parameter remains project-wide and the launch route assigns the same attempt RID on retries. Country and eligibility context come from the saved market selected by the link. Legacy shared links remain supported until a project enables country destinations.
+- Complete quota is editable on the project for a single market and per country in Markets for multi-country projects. The project target is the sum of the country targets. Markets displays valid live completes, active reservations, and available slots. Project and supplier limits and the country limit are checked in the reservation transaction. Existing supplier caps remain separately configurable.
+- Fixed the broken migration `050` atomic creation call in `061` and removed the partial-write fallback for country links. Country URLs and quota edits preserve existing market link IDs. An already-admitted legacy attempt with matching country context can retain its reservation and RID when a country link is enabled.
+- Current task is the completed local implementation and test pass. The next release task is an authorized application rollout after applying migration `061`, followed by a signed-in smoke test with a disposable multi-country QA project.
 
 ### 2026-11-26 — Fieldwork controls, client creation, and invoicing
 
@@ -878,6 +885,9 @@ Do not record secret values here. Mark only whether they are available.
 
 ## Verification record
 
+- 2026-12-04 — Country routing and complete quota. Final `npm test` passed 199 tests with six environment-gated Supabase checks skipped. TypeScript, application and test ESLint, and `git diff --check` passed. Four targeted Chromium scenarios passed, including mobile creation, duplicate-destination feedback, editable market targets and reflected counts, and country link display. A follow-up Chromium check verified the live template and generated test link on the clipboard.
+- 2026-12-04 — Replayed migrations `001`–`061` in isolated PostgreSQL. Verified atomic creation and rollback, tenant isolation, synced single-country target edits, stable market IDs on edit, separate country limits, legacy reservation and RID retention, callback replay, test and held complete exclusion, and automatic project pause when the rolled-up target is reached. Hosted and external survey provider verification remains pending.
+
 - 2026-11-26 — Fieldwork controls and invoices. `npm test` passed 193 tests with six environment-gated Supabase checks skipped. The independent lower-model pass replayed all root migrations through `060` in isolated PostgreSQL. It reproduced and resolved the administrator client INSERT RETURNING error, and verified non-LIVE event rollback, held-complete auto-pause, L24 time bounds and tenant scope, geo editing with duplicate project codes, both test/live collision directions, and invoice amount, retry and reversal handling.
 - 2026-11-26 — TypeScript, ESLint across the application and tests, and `git diff --check` passed. Focused Chromium passed 8/8, including the client form, the revised Advanced tools list, the geo setting, invoice creation and print layout, and the workspace navigation retry. Three stale browser specifications were updated to check the existing APIs after the requested removal of their Advanced tools options.
 
@@ -1012,6 +1022,11 @@ Do not record secret values here. Mark only whether they are available.
 | 2026-09-14 | Screenshot-aligned dashboard GitHub rollout | SOURCE PUSHED / PRODUCTION UPTAKE BLOCKED - commit `e282d44` is on approved GitHub `main`; a delayed production scan still references 10 old assets and contains neither the create-date-order marker nor the fieldwork-workbook marker. Direct Vercel authentication remains required. |
 
 ## Session log
+
+### 2026-12-04 — Country survey links and completion quotas
+
+- Identified the shared URL state in the creation form and the split project and market quota values. Added independent country destinations, country-specific masked supplier links, and shared project RID mapping. Updated Project Details, Markets, supplier link dialogs, and exports.
+- Repaired the atomic project creation RPC call and aligned live project, supplier, and country quota enforcement with valid delivery. Completed the browser, Worker, and isolated PostgreSQL checks. Release remains pending migration `061` and application deployment.
 
 ### 2026-11-26 — Project entry controls, client creation, L24, and invoicing
 

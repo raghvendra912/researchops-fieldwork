@@ -154,7 +154,7 @@ test("serves Worker health and project APIs", async () => {
 
   const multiMarketProject = await request("/api/projects", {
     method: "POST", headers: { "content-type": "application/json", "X-Requested-With": "XMLHttpRequest" },
-    body: JSON.stringify({ projectName: "Multi-market project", client: "Northstar Bank", clientCpi: 8.5, markets: [{ countryCode: "IN", languageCode: "hi", targetQuota: 60, expectedLoiMinutes: 10, expectedIr: 40 }, { countryCode: "US", languageCode: "en", targetQuota: 40, expectedLoiMinutes: 12, expectedIr: 35 }] }),
+    body: JSON.stringify({ projectName: "Multi-market project", client: "Northstar Bank", clientCpi: 8.5, markets: [{ countryCode: "IN", languageCode: "hi", targetQuota: 60, expectedLoiMinutes: 10, expectedIr: 40, surveyUrl: "https://survey.example/in?rid=XXXX" }, { countryCode: "US", languageCode: "en", targetQuota: 40, expectedLoiMinutes: 12, expectedIr: 35, surveyUrl: "https://survey.example/us?rid=XXXX" }] }),
   });
   assert.equal(multiMarketProject.status, 201);
 
@@ -408,6 +408,7 @@ test("project creation accepts the successful no-content metadata update", async
     const url = String(input);
     if (url.includes("/auth/v1/user")) return Response.json({ id: "user-1" });
     if (url.includes("/organization_members")) return Response.json([{ organization_id: "org-1", user_id: "user-1", role: "PM" }]);
+    if (url.includes("/rpc/create_project_atomic")) return Response.json({ code: "PGRST202" }, { status: 404 });
     if (url.includes("/rpc/create_project_with_market_v4")) return Response.json([{ project_id: "00000000-0000-4000-8000-000000002001", project_code: "ROP-2001", status: "PENDING" }]);
     if (url.includes("/rest/v1/projects?id=eq.00000000-0000-4000-8000-000000002001") && init?.method === "PATCH") {
       metadataPatchSeen = true;

@@ -1,5 +1,19 @@
 export type ProjectStatus = "PENDING" | "LIVE" | "PAUSED" | "ID_SUBMITTED" | "INVOICED" | "CLOSED";
 
+export type CountrySurveyLinks = { countryCode: string; liveLink: string; testLink: string };
+export type ProjectMarket = {
+  id?: string;
+  countryCode: string;
+  languageCode: string;
+  targetQuota: number;
+  expectedLoiMinutes: number;
+  expectedIr: number;
+  surveyUrl?: string;
+  completes?: number;
+  reserved?: number;
+  remaining?: number;
+};
+
 export interface Project {
   id: string;
   name: string;
@@ -8,6 +22,8 @@ export interface Project {
   clientPo: string;
   market: string;
   marketCountryCode?: string;
+  marketCount?: number;
+  hasCountrySurveyLinks?: boolean;
   type: string;
   manager: string;
   secondaryManager?: string;
@@ -42,8 +58,8 @@ export interface Project {
   surveyUrl?: string;
   testSurveyUrl?: string;
   surveyParameters?: Array<{ name: string; value: string }>;
-  markets?: Array<{ countryCode: string; languageCode: string; targetQuota: number; expectedLoiMinutes: number; expectedIr: number }>;
-  supplierAssignments?: Array<{ supplierName: string; supplierProjectId: string; supplierCpi: number; targetQuota: number; status: string; testLink?: string; liveLink?: string; shortLink?: string }>;
+  markets?: ProjectMarket[];
+  supplierAssignments?: Array<{ supplierName: string; supplierProjectId: string; supplierCpi: number; targetQuota: number; status: string; testLink?: string; liveLink?: string; shortLink?: string; countryLinks?: CountrySurveyLinks[] }>;
   eligibilityRules?: Array<{ variableKey: string; operator: string; values: string[]; required: boolean; active: boolean }>;
   quotaCells?: Array<{ name: string; targetQuota: number; priority: number; active: boolean; conditions: unknown }>;
   securityTerminateUrl?: string;

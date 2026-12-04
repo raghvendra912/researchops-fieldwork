@@ -41,7 +41,8 @@ async function marketplaceEntry(env: EventEnv & ConfigCacheEnv, clientId: string
 type RedirectEnv = EventEnv & { NETWORK_RISK_ASNS?: string; ROUTER_CONFIG_CACHE_SECONDS?: string };
 type Outcome = "complete" | "terminate" | "quota-full" | "security-terminate";
 export type SupplierRow = { id: string; organization_id: string; status: string; redirect_mode: string; complete_url: string | null; terminate_url: string | null; quota_full_url: string | null; security_terminate_url: string | null };
-type LiveProject = { id: string; client_id?: string | null; project_code: string; status: string; survey_url: string | null; test_survey_url: string | null; survey_parameters: unknown; geo_security_enabled?: boolean; clients: { redirect_token: string } | { redirect_token: string }[]; project_markets: Array<{ country_code: string; language_code: string }> };
+type LiveMarket = { id: string; country_code: string; language_code: string; survey_url: string | null };
+type LiveProject = { id: string; client_id?: string | null; project_code: string; status: string; survey_url: string | null; test_survey_url: string | null; survey_parameters: unknown; geo_security_enabled?: boolean; clients: { redirect_token: string } | { redirect_token: string }[]; project_markets: LiveMarket[] };
 type LiveAssignment = { id: string; supplier_id: string; target_quota: number; status: string; projects: LiveProject | LiveProject[]; suppliers?: SupplierRow | SupplierRow[] };
 type EligibilityRow = { variable_key: string; operator: EligibilityRule["operator"]; values: unknown; required: boolean; active: boolean };
 type QuotaCellRow = { id: string; name: string; target_quota: number; priority: number; active: boolean; conditions: unknown };
@@ -244,7 +245,7 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       let supplier: SupplierRow | undefined;
       if (assignmentRoute) {
         routingStage = "masked assignment lookup";
-        const rows = await serviceRows<LiveAssignment>(env, `/rest/v1/project_suppliers?select=id,supplier_id,target_quota,status,suppliers(${SUPPLIER_COLUMNS}),projects!inner(id,client_id,project_code,status,survey_url,test_survey_url,survey_parameters,geo_security_enabled,clients(redirect_token),project_markets(country_code,language_code))&id=eq.${encodeURIComponent(assignmentRoute.token)}&limit=1`);
+        const rows = await serviceRows<LiveAssignment>(env, `/rest/v1/project_suppliers?select=id,supplier_id,target_quota,status,suppliers(${SUPPLIER_COLUMNS}),projects!inner(id,client_id,project_code,status,survey_url,test_survey_url,survey_parameters,geo_security_enabled,clients(redirect_token),project_markets(id,country_code,language_code,survey_url))&id=eq.${encodeURIComponent(assignmentRoute.token)}&limit=1`);
         assignment = rows[0];
         project = assignment ? first(assignment.projects) ?? undefined : undefined;
         supplier = assignment ? first(assignment.suppliers) ?? undefined : undefined;
@@ -274,7 +275,7 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       // failure) is only consulted after the rate limit has passed, so the order of decisions is
       // unchanged: rate limit, then input validation, then assignment.
       const lookup = !assignment && inputsValid
-        ? serviceRows<LiveAssignment>(env, `/rest/v1/project_suppliers?select=id,supplier_id,target_quota,status,projects!inner(id,client_id,project_code,status,survey_url,test_survey_url,survey_parameters,geo_security_enabled,clients(redirect_token),project_markets(country_code,language_code))&supplier_id=eq.${supplier.id}&projects.project_code=eq.${encodeURIComponent(projectCode)}&limit=1`).then((rows) => ({ rows }), (error: unknown) => ({ error }))
+        ? serviceRows<LiveAssignment>(env, `/rest/v1/project_suppliers?select=id,supplier_id,target_quota,status,projects!inner(id,client_id,project_code,status,survey_url,test_survey_url,survey_parameters,geo_security_enabled,clients(redirect_token),project_markets(id,country_code,language_code,survey_url))&supplier_id=eq.${supplier.id}&projects.project_code=eq.${encodeURIComponent(projectCode)}&limit=1`).then((rows) => ({ rows }), (error: unknown) => ({ error }))
         : undefined;
       const limited = await checkSharedRateLimit(env, `supplier-live:${routeToken}`, 120, 60, { ip: request.headers.get("cf-connecting-ip") ?? "unknown" });
       if (!limited.allowed) return rateLimitResponse(limited);
@@ -295,6 +296,10 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       };
       const entryConflict = (code: string | undefined) => {
         if (code === "PROJECT_NOT_LIVE") return projectUnavailable();
+        if (code === "MARKET_MISMATCH") {
+          trace.decision = "INVALID";
+          return help("This attempt cannot use this country link. Open the link for the intended country with a unique respondent reference.", 409);
+        }
         if (code === "RESPONDENT_MODE_MISMATCH") {
           trace.decision = "INVALID";
           return help("Use a distinct respondent reference for live and test attempts.", 409);
@@ -306,14 +311,24 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
         const target = supplier.terminate_url ?? supplier.security_terminate_url;
         return target ? supplierExit(trace, target, projectCode, respondentRef, "TERMINATE", "PAUSED_EXIT") : help("Project traffic is not active", 409, { fix: "Set the project to LIVE and the supplier assignment to ACTIVE." });
       }
-      const geo = geoEvidence(request, project.geo_security_enabled === true, (project.project_markets ?? []).map((item) => item.country_code));
+      const markets = project.project_markets ?? [];
+      const configuredMarkets = markets.filter((market) => market.survey_url);
+      const boundMarket = assignmentRoute?.marketId
+        ? configuredMarkets.find((market) => market.id === assignmentRoute.marketId)
+        : markets.length === 1 ? configuredMarkets[0] : undefined;
+      if ((assignmentRoute?.marketId || (configuredMarkets.length > 0 && markets.length > 1)) && !boundMarket) {
+        trace.decision = "INVALID";
+        return help("Open the survey link for the intended country.", 404);
+      }
+      const marketContext = boundMarket ? { marketId: boundMarket.id, countryCode: boundMarket.country_code, languageCode: boundMarket.language_code } : {};
+      const geo = geoEvidence(request, project.geo_security_enabled === true, boundMarket ? [boundMarket.country_code] : markets.map((item) => item.country_code));
       const captureNetwork = async (sessionId: string) => {
         try { await serviceRpc(env, "capture_session_network_context", { p_session_id: sessionId, p_ip_address: clientIpAddress(request), p_country_code: geo.countryCode, p_region_code: geo.regionCode, p_city: geo.city, p_check_status: geo.status }); }
         catch (error) { safeLog("warn", "session_network_context_capture_failed", { path: pathname, error: error instanceof Error ? error.message : "Unknown network-context failure" }); }
       };
       if (geo.status === "MISMATCH" || geo.status === "UNKNOWN") {
         trace.decision = "SECURITY";
-        const rejected = await recordEvent(request, env, supplier, projectCode, respondentRef, "QUALITY_TERMINATE", "geo-security", isTest, { reasonCode: geo.status === "UNKNOWN" ? "GEO_COUNTRY_UNKNOWN" : "GEO_COUNTRY_MISMATCH", detectedCountry: geo.countryCode });
+        const rejected = await recordEvent(request, env, supplier, projectCode, respondentRef, "QUALITY_TERMINATE", "geo-security", isTest, { ...marketContext, reasonCode: geo.status === "UNKNOWN" ? "GEO_COUNTRY_UNKNOWN" : "GEO_COUNTRY_MISMATCH", detectedCountry: geo.countryCode });
         const result = await rejected.json().catch(() => null);
         const conflict = entryConflict(result?.code);
         if (conflict) return conflict;
@@ -332,7 +347,17 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       const marketplaceRead = marketplaceEntry(env, project.client_id);
       const eligibilityRows = await cachedConfig(env, "eligibility-rules", projectId, () => serviceRows<EligibilityRow>(env, `/rest/v1/project_eligibility_rules?select=variable_key,operator,values,required,active&project_id=eq.${encodeURIComponent(projectId)}&active=eq.true&order=sort_order.asc`));
       const answers = eligibilityAnswers(url.searchParams);
-      const market = project.project_markets?.[0]; const sessionContext = { countryCode: /^[A-Za-z]{2}$/.test(answers.country ?? "") ? answers.country!.toUpperCase() : market?.country_code, languageCode: /^[A-Za-z]{2}$/.test(answers.language ?? "") ? answers.language!.toLowerCase() : market?.language_code, responseVariables: answers };
+      if (boundMarket) {
+        answers.country = boundMarket.country_code;
+        answers.language = boundMarket.language_code;
+      }
+      const firstMarket = markets[0];
+      const sessionContext = {
+        countryCode: /^[A-Za-z]{2}$/.test(answers.country ?? "") ? answers.country!.toUpperCase() : firstMarket?.country_code,
+        languageCode: /^[A-Za-z]{2}$/.test(answers.language ?? "") ? answers.language!.toLowerCase() : firstMarket?.language_code,
+        ...marketContext,
+        responseVariables: answers,
+      };
       const eligibility = evaluateEligibility(eligibilityRows.map((rule) => ({ variableKey: rule.variable_key, operator: rule.operator, values: Array.isArray(rule.values) ? rule.values.map(String) : [], required: rule.required, active: rule.active })), answers);
       if (!eligibility.eligible) {
         trace.decision = "INELIGIBLE";
@@ -349,12 +374,12 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
         if ("error" in quotaRead) throw quotaRead.error;
         const quotaRows = quotaRead.value;
         const quotaCells: QuotaCell[] = quotaRows.map((cell) => ({ id: cell.id, name: cell.name, targetQuota: cell.target_quota, priority: cell.priority, active: cell.active, conditions: (Array.isArray(cell.conditions) ? cell.conditions : []).map((condition) => { const value = condition as Record<string, unknown>; return { variableKey: String(value.variable_key ?? ""), operator: String(value.operator ?? "EQ") as EligibilityRule["operator"], values: Array.isArray(value.values) ? value.values.map(String) : [], required: value.required !== false, active: true }; }) }));
-        const reservations = await serviceRpc<QuotaReservationRow>(env, "reserve_project_quota", { p_organization_id: supplier.organization_id, p_project_code: projectCode, p_supplier_id: supplier.id, p_respondent_ref: respondentRef, p_matching_cell_ids: matchingQuotaCellIds(quotaCells, answers) });
+        const reservations = await serviceRpc<QuotaReservationRow>(env, "reserve_project_quota", { p_organization_id: supplier.organization_id, p_project_code: projectCode, p_supplier_id: supplier.id, p_respondent_ref: respondentRef, p_matching_cell_ids: matchingQuotaCellIds(quotaCells, answers), ...(boundMarket ? { p_market_id: boundMarket.id } : {}) });
         if (!reservations[0]?.allowed) {
           const denied = entryConflict(reservations[0]?.reason);
           if (denied) return denied;
           trace.decision = "QUOTA_FULL";
-          const result = await recordEvent(request, env, supplier, projectCode, respondentRef, "QUOTA_FULL", `quota:${reservations[0]?.reason ?? "full"}`, false, { reasonCode: "QUOTA_FULL" });
+          const result = await recordEvent(request, env, supplier, projectCode, respondentRef, "QUOTA_FULL", `quota:${reservations[0]?.reason ?? "full"}`, false, { ...marketContext, reasonCode: "QUOTA_FULL" });
           const conflict = result.status === 409 ? entryConflict((await result.json()).code) : undefined;
           if (conflict) return conflict;
           return supplier.quota_full_url ? supplierExit(trace, supplier.quota_full_url, projectCode, respondentRef, "QUOTA_FULL", "QUOTA_FULL_EXIT") : unavailable("The requested quota is full", 409);
@@ -369,7 +394,7 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
         if (reservationId) await serviceRpc(env, "release_quota_reservation", { p_reservation_id: reservationId }).catch(() => []);
         return entryConflict(startBody?.code) ?? help("The respondent session could not be started", 502, { stage: routingStage });
       }
-      const surveyTemplate = isTest ? project.test_survey_url || project.survey_url : project.survey_url;
+      const surveyTemplate = boundMarket?.survey_url ?? (isTest ? project.test_survey_url || project.survey_url : project.survey_url);
       // Network-context capture, the open-HIGH-flag check and the outcome-token read depend only on
       // the session id, not on each other (capture does not raise fraud flags), so they overlap.
       // The two reads are only started when the code below is going to need them, and their failures
@@ -418,7 +443,7 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       };
       const configuredParameters = Array.isArray(project.survey_parameters) ? project.survey_parameters.filter((value): value is SurveyParameter => { const item = value as Partial<SurveyParameter>; return typeof item?.name === "string" && typeof item?.value === "string"; }) : [];
       const surveyUrl = buildSurveyUrl(surveyTemplate, configuredParameters, { ...answers, project_id: projectCode, transaction_id: sessionId, respondent_id: respondentRef, session_id: sessionId, complete_url: callback("complete"), terminate_url: callback("terminate"), quota_full_url: callback("quota-full"), security_terminate_url: callback("security-terminate") });
-      if (!surveyUrl.searchParams.has("rid")) surveyUrl.searchParams.set("rid", sessionId);
+      if (boundMarket || !surveyUrl.searchParams.has("rid")) surveyUrl.searchParams.set("rid", sessionId);
       if (!surveyUrl.searchParams.has("complete_url")) surveyUrl.searchParams.set("complete_url", callback("complete"));
       if (!surveyUrl.searchParams.has("terminate_url")) surveyUrl.searchParams.set("terminate_url", callback("terminate"));
       if (!surveyUrl.searchParams.has("quota_full_url")) surveyUrl.searchParams.set("quota_full_url", callback("quota-full"));

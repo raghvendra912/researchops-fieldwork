@@ -29,6 +29,7 @@ function world(overrides = {}) {
     clientId: "client-perf",
     projectId: "project-perf",
     surveyUrl: "https://panel.example.com/s?id=1&uid={{respondent_id}}",
+    markets: [{ country_code: "IN", language_code: "en" }],
     rules: [],
     cells: [],
     reservation: { allowed: true, reservation_id: "reservation-1", reason: "ok" },
@@ -51,6 +52,8 @@ function world(overrides = {}) {
     if (path === "rpc/check_rate_limit") return Response.json([{ allowed: true, remaining: 100, resets_at: new Date(Date.now() + 60000).toISOString() }]);
     if (path === "rpc/ingest_survey_event") {
       events.push(body.p_event_type);
+      rpcBodies.lastEvent = body;
+      if (body.p_event_type === "START") rpcBodies.start = body;
       if (state.failStart && body.p_event_type === "START") return new Response("boom", { status: 500 });
       return Response.json([{ session_id: sessionId, event_id: crypto.randomUUID(), created: true }]);
     }
@@ -59,7 +62,7 @@ function world(overrides = {}) {
     if (path === "rpc/capture_session_network_context") return Response.json(null);
     if (path === "marketplaces") return Response.json([]);
     if (path === "suppliers") return Response.json([state.supplier]);
-    if (path === "project_suppliers") return Response.json([{ id: "assignment-1", supplier_id: state.supplier.id, suppliers: state.supplier, target_quota: 10, status: state.assignmentStatus, projects: { id: state.projectId, client_id: state.clientId, project_code: "ROP-88", status: state.projectStatus, survey_url: state.surveyUrl, test_survey_url: null, survey_parameters: [], clients: { redirect_token: clientToken }, project_markets: [{ country_code: "IN", language_code: "en" }] } }]);
+    if (path === "project_suppliers") return Response.json([{ id: "assignment-1", supplier_id: state.supplier.id, suppliers: state.supplier, target_quota: 10, status: state.assignmentStatus, projects: { id: state.projectId, client_id: state.clientId, project_code: "ROP-88", status: state.projectStatus, survey_url: state.surveyUrl, test_survey_url: null, survey_parameters: [], clients: { redirect_token: clientToken }, project_markets: state.markets } }]);
     if (path === "project_eligibility_rules") return Response.json(state.rules);
     if (path === "project_quota_cells") return Response.json(state.cells);
     if (path === "fraud_flags") return Response.json([]);
@@ -315,5 +318,78 @@ test("every non-live project status blocks both traffic modes on masked and lega
     assert.deepEqual(w.events, []);
     assert.ok(!w.calls.includes("rpc/reserve_project_quota"));
     assert.ok(!w.calls.includes("project_eligibility_rules"));
+  } finally { w.restore(); }
+});
+const marketZa = "10000000-0000-4000-8000-000000000001";
+const marketNg = "10000000-0000-4000-8000-000000000002";
+const countryMarkets = [
+  { id: marketZa, country_code: "ZA", language_code: "en", survey_url: "https://client.example/za?rid=XXXX" },
+  { id: marketNg, country_code: "NG", language_code: "en", survey_url: "https://client.example/ng?rid=XXXX" },
+];
+
+function countryClick(marketId, query = "", edgeCountry) {
+  const path = `/l/${supplierToken}${marketId ? `/${marketId}` : ""}`;
+  const request = new Request(`https://router.example${path}?arid=SUP-1${query}`);
+  if (edgeCountry) Object.defineProperty(request, "cf", { value: { country: edgeCountry } });
+  return handleRedirectApi(request, path, baseEnv);
+}
+
+test("masked country routes choose independent destinations with a common RID contract", async () => {
+  cache.invalidateConfigCache();
+  const w = world({ markets: countryMarkets });
+  try {
+    assert.equal((await countryClick()).status, 404);
+    assert.equal((await countryClick(crypto.randomUUID())).status, 404);
+    w.state.markets = [countryMarkets[0], { ...countryMarkets[1], survey_url: null }];
+    assert.equal((await countryClick()).status, 404, "a partial rollout cannot redirect generic traffic to the only configured country");
+    w.state.markets = countryMarkets;
+    assert.deepEqual(w.events, []);
+
+    const za = await countryClick(marketZa, "&country=NG");
+    assert.equal(za.status, 302);
+    const zaUrl = new URL(za.headers.get("location"));
+    assert.equal(zaUrl.pathname, "/za");
+    assert.equal(zaUrl.searchParams.get("rid"), sessionId);
+    assert.equal(w.rpcBodies.reserve.p_market_id, marketZa);
+    assert.equal(w.rpcBodies.start.p_metadata.countryCode, "ZA");
+
+    delete w.rpcBodies.reserve;
+    const ng = await countryClick(marketNg, "&mode=test");
+    assert.equal(ng.status, 302);
+    const ngUrl = new URL(ng.headers.get("location"));
+    assert.equal(ngUrl.pathname, "/ng");
+    assert.equal(ngUrl.searchParams.get("rid"), sessionId);
+    assert.equal(w.rpcBodies.start.p_metadata.marketId, marketNg);
+    assert.equal(w.rpcBodies.start.p_is_test, true);
+    assert.equal(w.rpcBodies.reserve, undefined);
+  } finally { w.restore(); }
+});
+
+test("country quota full records a quota outcome without starting an attempt", async () => {
+  const w = world({ markets: countryMarkets, reservation: { allowed: false, reason: "MARKET_FULL" } });
+  try {
+    const response = await countryClick(marketZa);
+    assert.match(response.headers.get("location"), /panel\.example\.com\/qf/);
+    assert.deepEqual(w.events, ["QUOTA_FULL"]);
+    assert.equal(w.rpcBodies.lastEvent.p_metadata.marketId, marketZa);
+  } finally { w.restore(); }
+});
+
+test("geo lock checks the selected country even when another country is in the project", async () => {
+  const w = world({ markets: countryMarkets });
+  try {
+    const fetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const result = await fetch(url, init);
+      if (!String(url).includes("/project_suppliers")) return result;
+      const rows = await result.json();
+      rows[0].projects.geo_security_enabled = true;
+      return Response.json(rows);
+    };
+    const response = await countryClick(marketZa, "", "NG");
+    assert.match(response.headers.get("location"), /\/sec/);
+    assert.deepEqual(w.events, ["QUALITY_TERMINATE"]);
+    assert.equal(w.rpcBodies.lastEvent.p_metadata.marketId, marketZa);
+    assert.equal(w.rpcBodies.reserve, undefined);
   } finally { w.restore(); }
 });

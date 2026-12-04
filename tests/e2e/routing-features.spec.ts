@@ -9,6 +9,101 @@ async function waitForHydration(page: Page) {
 
 test.describe.configure({ timeout: 90_000 });
 
+test.describe("Country market configuration", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("project creation keeps country links and complete targets separate", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/projects/new", { waitUntil: "domcontentloaded" });
+    await waitForHydration(page);
+    await page.getByLabel("Survey Name", { exact: true }).fill("Country quota QA");
+    await page.getByLabel("Project Type", { exact: true }).selectOption("B2C");
+    await page.getByLabel("Client", { exact: true }).selectOption("Northstar Bank");
+    await page.getByLabel("Quota", { exact: true }).fill("60");
+    await page.getByRole("button", { name: "Add More Field" }).click();
+    const rows = page.locator(".survey-reference-market-wrap");
+    const limits = page.getByLabel("Country complete quota", { exact: true });
+    await expect(limits.first()).toHaveValue("60");
+    await limits.last().fill("40");
+    await expect(page.getByLabel("Total complete quota")).toHaveValue("100");
+    for (const [index, country] of ["ZA", "NG"].entries()) {
+      const market = rows.nth(index);
+      await market.getByLabel("Country", { exact: true }).selectOption(country);
+      await market.getByLabel("IR", { exact: true }).fill("40");
+      await market.getByLabel("LOI", { exact: true }).fill("30");
+    }
+    await rows.first().getByLabel("CPI", { exact: true }).fill("4");
+    await rows.first().getByLabel("Survey Link", { exact: true }).fill("https://client.example/za?rid=XXXX");
+    const secondLink = rows.last().getByLabel("Survey Link", { exact: true });
+    await expect(secondLink).toHaveValue("");
+    await secondLink.fill("https://client.example/za?rid=AAAA");
+    await page.getByRole("button", { name: "Create Project" }).click();
+    await expect(page.getByRole("alert")).toContainText("distinct survey destination");
+    await secondLink.fill("https://client.example/ng?rid=XXXX");
+    const request = page.waitForRequest((request) => request.url().endsWith("/api/projects") && request.method() === "POST");
+    await page.getByRole("button", { name: "Create Project" }).click();
+    expect((await request).postDataJSON()).toMatchObject({ respondentVariable: "rid", markets: [
+      { countryCode: "ZA", targetQuota: "60", surveyUrl: "https://client.example/za?rid=XXXX" },
+      { countryCode: "NG", targetQuota: "40", surveyUrl: "https://client.example/ng?rid=XXXX" },
+    ] });
+    await expect(page).toHaveURL(/\/projects\/ROP-1049$/);
+  });
+
+  test("country target saves refresh the project total and preserve delivered counts", async ({ page }) => {
+    let markets = [
+      { id: "za", countryCode: "ZA", languageCode: "en", targetQuota: 60, expectedLoiMinutes: 30, expectedIr: 40, surveyUrl: "https://client.example/za", completes: 25, reserved: 5 },
+      { id: "ng", countryCode: "NG", languageCode: "en", targetQuota: 40, expectedLoiMinutes: 30, expectedIr: 40, surveyUrl: "https://client.example/ng", completes: 20, reserved: 0 },
+    ];
+    await page.route(/\/api\/projects\/PRJ-1048\?refresh=/, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, data: { ...json.data, quota: 100, completes: 45, marketCount: 2 } } });
+    });
+    await page.route("**/api/projects/PRJ-1048/markets", async (route) => {
+      if (route.request().method() === "PUT") markets = route.request().postDataJSON().markets;
+      await route.fulfill({ json: { data: markets } });
+    });
+    await page.goto("/projects/PRJ-1048", { waitUntil: "domcontentloaded" });
+    await waitForHydration(page);
+    await page.getByRole("button", { name: "Edit country quotas" }).click();
+    await expect(page.getByText("45 of 100 completes across configured countries")).toBeVisible();
+    await page.getByRole("button", { name: "Edit markets" }).click();
+    await page.getByLabel("Target completes 1", { exact: true }).fill("70");
+    await page.getByRole("button", { name: "Save markets" }).click();
+    await expect(page.getByText("45 of 110 completes across configured countries")).toBeVisible();
+    await expect(page.getByText("45 / 110", { exact: true })).toBeVisible();
+    await expect(page.getByRole("row").filter({ hasText: "South Africa" })).toContainText("25");
+  });
+
+  test("supplier link dialog exposes separate live and test links by country", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.route("**/api/projects/PRJ-1048/suppliers", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const countryLinks = [
+        { countryCode: "ZA", liveLink: "/l/assignment/za?arid={{respondent_id}}", testLink: "/l/assignment/za?arid={{respondent_id}}&mode=test" },
+        { countryCode: "NG", liveLink: "/l/assignment/ng?arid={{respondent_id}}", testLink: "/l/assignment/ng?arid={{respondent_id}}&mode=test" },
+      ];
+      await route.fulfill({ response, json: { ...json, data: json.data.map((supplier: Record<string, unknown>) => ({ ...supplier, liveLink: "", testLink: "", countryLinks })) } });
+    });
+    await page.goto("/projects/PRJ-1048", { waitUntil: "domcontentloaded" });
+    await waitForHydration(page);
+    await page.getByRole("button", { name: "Links", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "CPX Research links" });
+    for (const country of ["ZA", "NG"]) {
+      const card = dialog.getByRole("article").filter({ has: page.getByRole("heading", { name: country, exact: true }) });
+      const liveTemplate = `/l/assignment/${country.toLowerCase()}?arid={{respondent_id}}`;
+      await expect(card.getByText(liveTemplate, { exact: true })).toBeVisible();
+      await expect(card.getByText("mode=test", { exact: false })).toBeVisible();
+      await card.getByRole("button", { name: "Copy live", exact: true }).click();
+      await expect(card.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(liveTemplate);
+      await card.getByRole("button", { name: "Copy test", exact: true }).click();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(new RegExp(`/l/assignment/${country.toLowerCase()}\\?arid=ROP-TEST-[a-f0-9-]+&mode=test$`));
+    }
+  });
+});
+
 test("project detail defaults to Suppliers and lets operators save the country lock", async ({ page }) => {
   await page.goto("/projects/PRJ-1048", { waitUntil: "domcontentloaded" });
   await waitForHydration(page);

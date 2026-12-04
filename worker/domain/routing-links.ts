@@ -35,7 +35,7 @@ export function outcomeRouteFromSession(origin: string, outcomeToken: string, ou
 }
 
 export type ParsedSupplierRoute = { token: string; mode: "test" | "live" };
-export type ParsedAssignmentRoute = { token: string };
+export type ParsedAssignmentRoute = { token: string; marketId?: string };
 export type ParsedClientRoute = { token: string; outcome: RoutingOutcome };
 export type ParsedOutcomeRoute = { token: string; outcome: RoutingOutcome };
 
@@ -47,14 +47,14 @@ export function parseSupplierRoute(pathname: string): ParsedSupplierRoute | null
 
 // Project-specific supplier launches use the opaque assignment UUID. The
 // project and supplier are resolved server-side, so neither appears in the URL.
-export function assignmentLaunchTemplate(origin: string, token: string) {
-  return `${origin.replace(/\/$/, "")}/l/${token}?arid={{respondent_id}}`;
+export function assignmentLaunchTemplate(origin: string, token: string, marketId?: string) {
+  return `${origin.replace(/\/$/, "")}/l/${token}${marketId ? `/${marketId}` : ""}?arid={{respondent_id}}`;
 }
 
 export function parseAssignmentRoute(pathname: string): ParsedAssignmentRoute | null {
-  const match = pathname.match(/^\/l\/([0-9a-f-]{36})$/i);
-  if (!match || !isRoutingToken(match[1])) return null;
-  return { token: match[1] };
+  const match = pathname.match(/^\/l\/([0-9a-f-]{36})(?:\/([0-9a-f-]{36}))?$/i);
+  if (!match || !isRoutingToken(match[1]) || (match[2] && !isRoutingToken(match[2]))) return null;
+  return match[2] ? { token: match[1], marketId: match[2].toLowerCase() } : { token: match[1] };
 }
 
 // Industry-style clean short link: /s/<8-hex>/<test> — the readable face for

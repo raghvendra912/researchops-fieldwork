@@ -18,6 +18,29 @@ export const AUTOMATIC_SURVEY_PARAMETERS: SurveyParameter[] = [
 
 const RESPONDENT_PARAMETER_KEYS = /^(arid|vid|rid|uid|respondent(?:_id)?|responseid|sessionid|transactionid|toid)$/i;
 
+export function surveyDestinationKey(template: string, preferred?: string) {
+  if (!/^https?:\/\//i.test(template) || /\s/.test(template) || template.length > 2048) return null;
+  try {
+    const url = new URL(template);
+    if (url.username || url.password) return null;
+    const parameter = detectSurveyRespondentParameter(template, preferred);
+    for (const key of [...url.searchParams.keys()]) {
+      if (RESPONDENT_PARAMETER_KEYS.test(key) || key === parameter) url.searchParams.delete(key);
+    }
+    url.hash = "";
+    url.searchParams.sort();
+    return url.toString();
+  } catch { return null; }
+}
+
+export function countrySurveyError(markets: Array<{ countryCode: string; surveyUrl?: string }>, parameter?: string, required = false) {
+  if (new Set(markets.map((market) => market.countryCode)).size !== markets.length) return "Use one market row per country.";
+  if (!required && markets.every((market) => !market.surveyUrl)) return "";
+  const destinations = markets.map((market) => surveyDestinationKey(market.surveyUrl ?? "", parameter));
+  if (destinations.some((destination) => !destination)) return "Enter a valid survey link for every country.";
+  return new Set(destinations).size === markets.length ? "" : "Enter a distinct survey destination for every country. Changing only the respondent ID keeps the same destination.";
+}
+
 export function safeSurveyParameterName(value: unknown) {
   const name = String(value ?? "").trim();
   return /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(name) ? name : "";

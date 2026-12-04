@@ -1,13 +1,13 @@
 import { strToU8, zipSync } from "fflate";
-import type { Project } from "./project.types";
+import type { CountrySurveyLinks, Project, ProjectMarket } from "./project.types";
 
 export type FieldworkSpecification = {
   projectCode: string;
   liveSurveyUrl: string;
   testSurveyUrl: string;
   surveyParameters: Array<{ name: string; value: string }>;
-  markets: Array<{ countryCode: string; languageCode: string; targetQuota: number; expectedLoiMinutes: number; expectedIr: number }>;
-  suppliers: Array<{ supplierName: string; supplierProjectId: string; supplierCpi: number; targetQuota: number; status: string; redirectMode?: string; testLink?: string; liveLink?: string }>;
+  markets: ProjectMarket[];
+  suppliers: Array<{ supplierName: string; supplierProjectId: string; supplierCpi: number; targetQuota: number; status: string; redirectMode?: string; testLink?: string; liveLink?: string; countryLinks?: CountrySurveyLinks[] }>;
   eligibilityRules: Array<{ variableKey: string; operator: string; values: string[]; required: boolean; active: boolean; sortOrder?: number }>;
   quotaCells: Array<{ name: string; targetQuota: number; priority: number; active: boolean; conditions: unknown; completes?: number; reserved?: number; remaining?: number }>;
   geoSecurityEnabled?: boolean;
@@ -113,12 +113,16 @@ export function buildFieldworkWorkbook(projects: Project[], specs: FieldworkSpec
   const surveyLogs: Cell[][] = [["Session ID", "Respondent reference", "Project ID", "Project", "Client", "Target country", "Language", "Detected country", "Detected region", "Detected city", "Geo security result", "Project status", "Traffic", "Final status", "Started at (UTC)", "Reached client at (UTC)", "Terminal at (UTC)", "Duration seconds", "Duration", "Supplier", "Supplier project ID", "Supplier CPI", "Provider transaction ID", "Termination reason", "Reason source", "Device type", "Browser type", "Risk status", "Risk flag count", "Internal approval", "Vendor approval"], ...sessions.map((session) => [session.id, session.respondentRef, session.projectCode, session.projectName, session.clientName, session.countryCode, session.languageCode, session.geoCountryCode, session.geoRegionCode, session.geoCity, session.geoCheckStatus ?? "NOT_ENABLED", session.projectStatus, session.isTest ? "TEST" : "LIVE", session.status, session.startedAt, session.reachedClientAt, session.completedAt, session.durationSeconds, session.durationSeconds == null ? "" : `${Math.floor(session.durationSeconds / 60)}m ${session.durationSeconds % 60}s`, session.supplierName, session.supplierProjectId, session.supplierCpi, session.providerTransactionId, session.terminationReasonCode, session.terminationReasonSource, session.deviceType ?? "UNKNOWN", session.browserType ?? "UNKNOWN", session.riskStatus ?? "CLEAR", session.riskFlagCount ?? 0, session.internalApprovalStatus ?? "NOT_REVIEWED", session.vendorApprovalStatus ?? "NOT_REVIEWED"] )];
   const screenConditions: Cell[][] = [["Project ID", "Variable key", "Operator", "Values", "Required", "Active", "Sort order"]];
   const quotaTable: Cell[][] = [["Project ID", "Quota cell", "Conditions", "Target", "Reserved", "Completed", "Remaining", "Priority", "Active"]];
-  const vendorLinks: Cell[][] = [["Project ID", "Supplier", "Supplier project ID", "Supplier CPI", "Target quota", "Assignment status", "Redirect mode", "Test link", "Live link/template"]];
+  const vendorLinks: Cell[][] = [["Project ID", "Supplier", "Supplier project ID", "Supplier CPI", "Target quota", "Assignment status", "Redirect mode", "Test link", "Live link/template", "Target country"]];
   const responseVariables: Cell[][] = [["Session ID", "Respondent reference", "Project ID", "Variable key", "Value", "Source", "Captured at (UTC)"]];
   for (const spec of specs) {
     spec.eligibilityRules.forEach((rule, index) => screenConditions.push([spec.projectCode, rule.variableKey, rule.operator, rule.values.join(" | "), rule.required, rule.active, rule.sortOrder ?? index]));
     spec.quotaCells.forEach((cell) => quotaTable.push([spec.projectCode, cell.name, JSON.stringify(cell.conditions ?? []), cell.targetQuota, cell.reserved, cell.completes, cell.remaining ?? Math.max(0, cell.targetQuota - (cell.reserved ?? 0) - (cell.completes ?? 0)), cell.priority, cell.active]));
-    spec.suppliers.forEach((supplier) => vendorLinks.push([spec.projectCode, supplier.supplierName, supplier.supplierProjectId, supplier.supplierCpi, supplier.targetQuota, supplier.status, supplier.redirectMode, supplier.testLink, supplier.liveLink]));
+    spec.suppliers.forEach((supplier) => {
+      const prefix = [spec.projectCode, supplier.supplierName, supplier.supplierProjectId, supplier.supplierCpi, supplier.targetQuota, supplier.status, supplier.redirectMode];
+      const links = supplier.countryLinks?.length ? supplier.countryLinks : [{ testLink: supplier.testLink, liveLink: supplier.liveLink, countryCode: "" }];
+      links.forEach((link) => vendorLinks.push([...prefix, link.testLink, link.liveLink, link.countryCode]));
+    });
   }
   sessions.forEach((session) => session.variables?.forEach((variable) => responseVariables.push([session.id, session.respondentRef, session.projectCode, variable.key, variable.value, variable.source, variable.capturedAt])));
   const sheets: Sheet[] = [

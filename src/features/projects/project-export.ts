@@ -16,9 +16,9 @@ export type ProjectRoutingInfo = {
 // new project automatically carries its tool-generated supplier links in CSV.
 export function projectRoutingColumns(project: Project): Array<[string, string]> {
   const routing = project as Project & { routing?: ProjectRoutingInfo };
-  const suppliers = (routing.supplierAssignments ?? []) as Array<Partial<ProjectRoutingInfo["suppliers"][number]>>;
-  const liveLinks = suppliers.map((item) => item.liveLink ?? "").filter(Boolean);
-  const testLinks = suppliers.map((item) => item.testLink ?? "").filter(Boolean);
+  const suppliers = routing.supplierAssignments ?? [];
+  const liveLinks = suppliers.flatMap((item) => item.countryLinks?.length ? item.countryLinks.map((links) => `${links.countryCode} ${links.liveLink}`) : item.liveLink ? [item.liveLink] : []);
+  const testLinks = suppliers.flatMap((item) => item.countryLinks?.length ? item.countryLinks.map((links) => `${links.countryCode} ${links.testLink}`) : item.testLink ? [item.testLink] : []);
   return [
     ["Routing test links", testLinks.join(" | ")],
     ["Routing live links", liveLinks.join(" | ")],
