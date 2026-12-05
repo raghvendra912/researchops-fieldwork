@@ -90,7 +90,7 @@ test("outcome endpoint enforces signatures and per-outcome token separation", as
       }
       return Response.json([]);
     }
-    if (url.pathname.endsWith("/rpc/ingest_survey_event")) {
+    if (url.pathname.endsWith("/rpc/ingest_survey_event_v2")) {
       return Response.json([{ session_id: "sess-1", event_id: "evt-1", created: true }]);
     }
     throw new Error(`Unexpected route: ${url.pathname}`);

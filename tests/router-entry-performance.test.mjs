@@ -29,6 +29,7 @@ function world(overrides = {}) {
     clientId: "client-perf",
     projectId: "project-perf",
     surveyUrl: "https://panel.example.com/s?id=1&uid={{respondent_id}}",
+    testSurveyUrl: null,
     markets: [{ country_code: "IN", language_code: "en" }],
     rules: [],
     cells: [],
@@ -62,7 +63,7 @@ function world(overrides = {}) {
     if (path === "rpc/capture_session_network_context") return Response.json(null);
     if (path === "marketplaces") return Response.json([]);
     if (path === "suppliers") return Response.json([state.supplier]);
-    if (path === "project_suppliers") return Response.json([{ id: "assignment-1", supplier_id: state.supplier.id, suppliers: state.supplier, target_quota: 10, status: state.assignmentStatus, projects: { id: state.projectId, client_id: state.clientId, project_code: "ROP-88", status: state.projectStatus, survey_url: state.surveyUrl, test_survey_url: null, survey_parameters: [], clients: { redirect_token: clientToken }, project_markets: state.markets } }]);
+    if (path === "project_suppliers") return Response.json([{ id: "assignment-1", supplier_id: state.supplier.id, suppliers: state.supplier, target_quota: 10, status: state.assignmentStatus, projects: { id: state.projectId, client_id: state.clientId, project_code: "ROP-88", status: state.projectStatus, survey_url: state.surveyUrl, test_survey_url: state.testSurveyUrl, survey_parameters: [], clients: { redirect_token: clientToken }, project_markets: state.markets } }]);
     if (path === "project_eligibility_rules") return Response.json(state.rules);
     if (path === "project_quota_cells") return Response.json(state.cells);
     if (path === "fraud_flags") return Response.json([]);
@@ -362,6 +363,31 @@ test("masked country routes choose independent destinations with a common RID co
     assert.equal(w.rpcBodies.start.p_metadata.marketId, marketNg);
     assert.equal(w.rpcBodies.start.p_is_test, true);
     assert.equal(w.rpcBodies.reserve, undefined);
+  } finally { w.restore(); }
+});
+
+test("country-specific links bind shared destinations and honor the project Test URL", async () => {
+  cache.invalidateConfigCache();
+  const w = world({
+    markets: countryMarkets.map((market) => ({ ...market, survey_url: null })),
+    testSurveyUrl: "https://client.example/sandbox?rid=XXXX",
+  });
+  try {
+    for (const market of countryMarkets) {
+      const result = await countryClick(market.id);
+      assert.equal(result.status, 302);
+      assert.equal(new URL(result.headers.get("location")).pathname, "/s");
+      assert.equal(w.rpcBodies.reserve.p_market_id, market.id);
+      assert.equal(w.rpcBodies.start.p_metadata.countryCode, market.country_code);
+    }
+    assert.equal((await countryClick()).status, 302, "legacy shared link remains valid");
+    assert.equal(w.rpcBodies.reserve.p_market_id, undefined);
+
+    w.state.markets = countryMarkets;
+    const result = await countryClick(marketNg, "&mode=test");
+    assert.equal(result.status, 302);
+    assert.equal(new URL(result.headers.get("location")).pathname, "/sandbox");
+    assert.equal(w.rpcBodies.start.p_metadata.marketId, marketNg);
   } finally { w.restore(); }
 });
 

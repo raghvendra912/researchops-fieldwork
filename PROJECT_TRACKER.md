@@ -2,7 +2,7 @@
 
 > This file is the single source of truth for project progress. Read it before making changes and update it before ending every development session.
 
-Last updated: 2026-12-04
+Last updated: 2026-12-05
 Current milestone: Fieldwork intelligence and operational workbook — plus whole-tool Project Center UI system
 Overall state: GitHub `main` contains the screenshot-aligned Project Center, two-ID client/supplier handoff, commit `fa1fee3` (centralized routing links, `?diagnose=1` help, `node scripts/check-route.mjs`, routing columns in the Project Center CSV), and the QA routing scripts. Vercel CLI access was recovered: the `researchops-fieldwork` project is reachable, production serves `https://www.asrv.co.in` with health and readiness OK. A full hosted end-to-end routing proof ran against production using a fresh anonymous signup, its own client/supplier/project (`ROP-1141`): supplier live hit returned 302 to the survey with a new session UUID as `RID` plus per-session outcome URLs, the client complete return resolved the UUID and sent the supplier's original reference back in its own redirect parameters, the respondent row reached `COMPLETE` with duration captured, and a replayed outcome callback stayed idempotent. Hosted routing is therefore independently proven. Migration `038` ownership proofs and the `039` capability RPC probe remain pending. Local `docker` is not resolvable on PATH, so local database verification is unavailable.
 
@@ -88,6 +88,18 @@ Read PROJECT_TRACKER.md and README.md in the current workspace. Inspect the exis
 - Next task: browser-verify the updated editor in an authenticated hosted release after deployment; Decipium must configure its terminal redirects to the generated ResearchOps outcome URLs (or equivalent `rid` client-return links) before real respondents can automatically return from the external survey.
 
 ## Current focus
+
+### 2026-12-05 — Market project IDs, supplier links, and country quota returns
+
+- READY for hosted release. Project Center, Project Details, Markets, supplier link dialogs, and exports display market IDs. Existing single-country IDs retain their format. Migration `062` backfills a unique number for each saved market and uses the number in multi-market display IDs.
+- Supplier assignments generate masked Test and Live links for each market, including projects with shared provider destinations. A configured project Test destination takes precedence. Previously copied shared links still resolve on shared-destination projects.
+- Late completions on country-bound attempts with expired reservations repeat the capacity check inside the outcome transaction. When capacity is unavailable, the recorded result is Quota Full and the supplier receives the configured quota-full handoff. A replay returns the same result. Prior delivery records are preserved.
+- Current task is the release review. Next, apply migration `062` in the approved release window, deploy the matching application, and run a signed-in hosted QA project against a survey-provider Test destination. Hosted schema and provider verification are pending.
+
+### 2026-12-04 — End-to-end release audit
+
+- VERIFIED in the demo browser suite and an isolated Worker and PostgreSQL run. Client creation, country-specific links and stable retry RIDs, live-status gating, the country lock, rolling L24, quota edits and completion counts, and invoice creation passed the normal workflow.
+- Reproduced two production-release defects in isolation: a country Test link used the Live destination despite an explicit Test URL, and two ZA completes after reservation expiry could pause a project while NG still had capacity. Both scenarios pass with the December 5 changes. Signed-in hosted and survey-provider verification remain open.
 
 ### 2026-12-04 — Country survey links and completion quota
 
@@ -828,6 +840,7 @@ Do not record secret values here. Mark only whether they are available.
 
 | Date | Decision | Reason |
 |---|---|---|
+| 2026-12-05 | Store a permanent number for every market and keep the base project code as the project route. When a country-bound reservation expires, check capacity under the project lock before writing the terminal event. | Market edits preserve the underlying number, and a late callback cannot consume a slot reassigned to another respondent. |
 | 2026-08-18 | Use React/TypeScript on the Cloudflare-compatible Vinext/Vite starter. | Keeps React routes and Worker deployment in one project while following the available Sites workflow. |
 | 2026-08-18 | Use Supabase/PostgreSQL as the system of record. | Provides Auth, relational data, PostgreSQL constraints, and Row Level Security. |
 | 2026-08-18 | Keep provider secrets and privileged writes in the Worker. | Browser bundles cannot safely hold secrets or assert trusted completion events. |
@@ -885,9 +898,13 @@ Do not record secret values here. Mark only whether they are available.
 
 ## Verification record
 
+- 2026-12-05 — `npm test` completed its build and passed 201 tests with six environment-gated Supabase checks skipped. TypeScript and `git diff --check` passed. Isolated PostgreSQL replayed migrations `001`–`062` and reapplied `062`. Worker-driven checks passed for market backfill, masked links, shared-link compatibility, Test routing, stable RIDs, country quotas, geo lock, L24, invoices, and both late-return outcomes. The stale ZA reservation returned Quota Full on replay, the replacement completed, and NG stayed open and later reclaimed an expired slot before the project paused at quota.
+- 2026-12-05 — All 31 Chromium demo scenarios passed, including market IDs in Project Center and Project Details, per-market Test and Live URLs, generated Test references and copied Live templates, and quota edits with refreshed totals.
+- 2026-12-05 — ESLint passed for application code and tests and for the Git-managed source paths. The workspace-wide `npm run lint` traversed local `.claude` worktrees and their generated bundles, so its output does not represent the release tree.
 - 2026-12-04 — Country routing and complete quota. Final `npm test` passed 199 tests with six environment-gated Supabase checks skipped. TypeScript, application and test ESLint, and `git diff --check` passed. Four targeted Chromium scenarios passed, including mobile creation, duplicate-destination feedback, editable market targets and reflected counts, and country link display. A follow-up Chromium check verified the live template and generated test link on the clipboard.
 - 2026-12-04 — Replayed migrations `001`–`061` in isolated PostgreSQL. Verified atomic creation and rollback, tenant isolation, synced single-country target edits, stable market IDs on edit, separate country limits, legacy reservation and RID retention, callback replay, test and held complete exclusion, and automatic project pause when the rolled-up target is reached. Hosted and external survey provider verification remains pending.
 - 2026-12-04 — GitHub Actions run `47344600951` passed install, TypeScript, lint, and tests. Vercel deployment `54LCTAFnEoyX1hGU3zeuUtDd5xy7` completed. Production `/api/health` reported healthy, `/api/readiness` reported Supabase connected, and `/projects/new` served HTTP 200. Signed-in country routing and quota verification remain pending.
+- 2026-12-04 — Full release audit passed 31 Chromium browser scenarios in demo mode and 199 standard checks with six Supabase integration checks skipped. Replayed migrations `001`–`061` in isolated PostgreSQL and ran the Worker handlers through client and project creation, survey entry, callback, and invoice issuance. Exercised wrong, unknown, and matching edge countries and checked L24 on both sides of the 24-hour cutoff. Reproduced the two open defects above. Read-only production checks returned HTTP 200 for health, readiness, and project creation, and HTTP 401 for anonymous projects, clients, and invoices API requests.
 
 - 2026-11-26 — Fieldwork controls and invoices. `npm test` passed 193 tests with six environment-gated Supabase checks skipped. The independent lower-model pass replayed all root migrations through `060` in isolated PostgreSQL. It reproduced and resolved the administrator client INSERT RETURNING error, and verified non-LIVE event rollback, held-complete auto-pause, L24 time bounds and tenant scope, geo editing with duplicate project codes, both test/live collision directions, and invoice amount, retry and reversal handling.
 - 2026-11-26 — TypeScript, ESLint across the application and tests, and `git diff --check` passed. Focused Chromium passed 8/8, including the client form, the revised Advanced tools list, the geo setting, invoice creation and print layout, and the workspace navigation retry. Three stale browser specifications were updated to check the existing APIs after the requested removal of their Advanced tools options.
@@ -1023,6 +1040,14 @@ Do not record secret values here. Mark only whether they are available.
 | 2026-09-14 | Screenshot-aligned dashboard GitHub rollout | SOURCE PUSHED / PRODUCTION UPTAKE BLOCKED - commit `e282d44` is on approved GitHub `main`; a delayed production scan still references 10 old assets and contains neither the create-date-order marker nor the fieldwork-workbook marker. Direct Vercel authentication remains required. |
 
 ## Session log
+
+### 2026-12-05 — Market project IDs, supplier links, and country quota returns
+
+- Resumed the market ID and supplier link changes. Reproduced the late-completion defect and used the existing reservation checks to record the correct terminal result. Updated browser and signed-return coverage and verified the migration with disposable local data. Hosted rollout still requires the migration and an authenticated smoke test.
+
+### 2026-12-04 — End-to-end release audit
+
+- Ran the full browser and standard suites and exercised the released Worker and database flows with disposable local fixtures. Reproduced the country Test destination and late-completion quota defects. Verified public production responses and recorded the remaining signed-in and survey-provider checks. Production data was untouched.
 
 ### 2026-12-04 — Country survey links and completion quotas
 

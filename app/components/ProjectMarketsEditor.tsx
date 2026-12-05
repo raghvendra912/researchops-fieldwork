@@ -60,13 +60,14 @@ export function ProjectMarketsEditor({ projectId, configured, token, canOperate,
     {message ? <div className="form-error data-error" role="status">{message}</div> : null}
     <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <div className="table-wrap"><table className="data-table" style={{ minWidth: 1000 }}>
-        <thead><tr><th>Country</th><th>Language</th><th>Client survey link</th><th>Target completes</th><th>Valid completes</th><th>Reserved</th><th>Available</th><th>Expected LOI</th><th>Expected IR</th>{draft ? <th>Action</th> : null}</tr></thead>
+        <thead><tr><th>Country</th><th>Project ID</th><th>Language</th><th>Client survey link</th><th>Target completes</th><th>Valid completes</th><th>Reserved</th><th>Available</th><th>Expected LOI</th><th>Expected IR</th>{draft ? <th>Action</th> : null}</tr></thead>
         <tbody>{rows.map((market, index) => {
           const previous = markets.find((item) => item.countryCode === market.countryCode && item.languageCode === market.languageCode);
           const completes = previous?.completes ?? 0;
           const reserved = previous?.reserved ?? 0;
           return <tr key={market.id ?? index}>
             <td>{draft ? <select aria-label={"Country " + (index + 1)} className="control" required value={market.countryCode} onChange={(event) => change(index, { countryCode: event.target.value })}><option value="">Select country</option>{countryOptions.map((item) => <option key={item.code} value={item.code} disabled={rows.some((other, position) => position !== index && other.countryCode === item.code)}>{item.name}</option>)}</select> : countryName(market.countryCode)}</td>
+            <td>{previous?.projectId ?? "—"}</td>
             <td>{draft ? <select aria-label={"Language " + (index + 1)} className="control" value={market.languageCode} onChange={(event) => change(index, { languageCode: event.target.value })}>{languageOptions.map((item) => <option key={item.code} value={item.code}>{item.name}</option>)}</select> : languageName(market.languageCode)}</td>
             <td>{draft ? <input aria-label={"Client survey link " + (index + 1)} className="control" type="url" value={market.surveyUrl ?? ""} onChange={(event) => change(index, { surveyUrl: event.target.value })} /> : <code className="country-survey-preview">{market.surveyUrl || "Project default"}</code>}</td>
             <td>{draft ? <input aria-label={"Target completes " + (index + 1)} className="control" type="number" min={1} step={1} required value={market.targetQuota} onChange={(event) => change(index, { targetQuota: Number(event.target.value) })} /> : market.targetQuota}</td>

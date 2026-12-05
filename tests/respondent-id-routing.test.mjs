@@ -26,7 +26,7 @@ test("supplier launch sends our attempt ID to the client and returns the supplie
     const url = new URL(input);
     const path = url.pathname;
     lookups.push(`${path}${url.search}`);
-    if (path.endsWith("/rpc/ingest_survey_event")) {
+    if (/\/rpc\/ingest_survey_event(?:_v2)?$/.test(path)) {
       const body = JSON.parse(init.body);
       events.push(body);
       return Response.json([{ session_id: attemptId, event_id: crypto.randomUUID(), created: true }]);
@@ -91,7 +91,7 @@ test("every client terminal outcome renders a ResearchOps end page", async () =>
     const url = new URL(input);
     if (url.pathname.endsWith("/clients")) return Response.json([{ id: "client-1" }]);
     if (url.pathname.endsWith("/survey_sessions")) return Response.json([session]);
-    if (url.pathname.endsWith("/rpc/ingest_survey_event")) return Response.json([{ session_id: attemptId, event_id: crypto.randomUUID(), created: true }]);
+    if (/\/rpc\/ingest_survey_event(?:_v2)?$/.test(url.pathname)) return Response.json([{ session_id: attemptId, event_id: crypto.randomUUID(), created: true }]);
     throw new Error(`Unexpected route ${url.pathname}`);
   };
   try {

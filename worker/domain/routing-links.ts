@@ -51,6 +51,11 @@ export function assignmentLaunchTemplate(origin: string, token: string, marketId
   return `${origin.replace(/\/$/, "")}/l/${token}${marketId ? `/${marketId}` : ""}?arid={{respondent_id}}`;
 }
 
+export function createSupplierTestUrl(template: string) {
+  const respondent = `ROP-TEST-${crypto.randomUUID()}`;
+  return { respondent, url: template.replace("{{respondent_id}}", respondent) };
+}
+
 export function parseAssignmentRoute(pathname: string): ParsedAssignmentRoute | null {
   const match = pathname.match(/^\/l\/([0-9a-f-]{36})(?:\/([0-9a-f-]{36}))?$/i);
   if (!match || !isRoutingToken(match[1]) || (match[2] && !isRoutingToken(match[2]))) return null;

@@ -1,4 +1,5 @@
 import type { Project } from "./project.types";
+import { visibleProjectIds } from "./project-id.ts";
 
 export type ProjectRoutingInfo = {
   liveSurveyUrl: string;
@@ -74,6 +75,7 @@ const columns: Array<[string, (project: Project) => string | number]> = [
   ["Routing supplier statuses", (project) => projectRoutingColumns(project)[3][1]],
   ["Average duration seconds", (project) => project.averageDurationSeconds ?? ""],
   ["Last event at", (project) => project.lastEventAt ?? ""],
+  ["Market project IDs", (project) => visibleProjectIds(project).join(" | ")],
 ];
 
 function csvCell(value: string | number) {

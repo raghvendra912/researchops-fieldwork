@@ -51,13 +51,13 @@ test.describe("Country market configuration", () => {
 
   test("country target saves refresh the project total and preserve delivered counts", async ({ page }) => {
     let markets = [
-      { id: "za", countryCode: "ZA", languageCode: "en", targetQuota: 60, expectedLoiMinutes: 30, expectedIr: 40, surveyUrl: "https://client.example/za", completes: 25, reserved: 5 },
-      { id: "ng", countryCode: "NG", languageCode: "en", targetQuota: 40, expectedLoiMinutes: 30, expectedIr: 40, surveyUrl: "https://client.example/ng", completes: 20, reserved: 0 },
+      { id: "za", countryCode: "ZA", projectId: "PRJ-1048-ZA-31", languageCode: "en", targetQuota: 60, expectedLoiMinutes: 30, expectedIr: 40, surveyUrl: "https://client.example/za", completes: 25, reserved: 5 },
+      { id: "ng", countryCode: "NG", projectId: "PRJ-1048-NG-32", languageCode: "en", targetQuota: 40, expectedLoiMinutes: 30, expectedIr: 40, surveyUrl: "https://client.example/ng", completes: 20, reserved: 0 },
     ];
     await page.route(/\/api\/projects\/PRJ-1048\?refresh=/, async (route) => {
       const response = await route.fetch();
       const json = await response.json();
-      await route.fulfill({ response, json: { ...json, data: { ...json.data, quota: 100, completes: 45, marketCount: 2 } } });
+      await route.fulfill({ response, json: { ...json, data: { ...json.data, quota: 100, completes: 45, marketCount: 2, marketProjectIds: markets.map((market) => market.projectId) } } });
     });
     await page.route("**/api/projects/PRJ-1048/markets", async (route) => {
       if (route.request().method() === "PUT") markets = route.request().postDataJSON().markets;
@@ -65,6 +65,8 @@ test.describe("Country market configuration", () => {
     });
     await page.goto("/projects/PRJ-1048", { waitUntil: "domcontentloaded" });
     await waitForHydration(page);
+    await expect(page.getByText("PRJ-1048-ZA-31", { exact: true })).toBeVisible();
+    await expect(page.getByText("PRJ-1048-NG-32", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Edit country quotas" }).click();
     await expect(page.getByText("45 of 100 completes across configured countries")).toBeVisible();
     await page.getByRole("button", { name: "Edit markets" }).click();
@@ -73,25 +75,27 @@ test.describe("Country market configuration", () => {
     await expect(page.getByText("45 of 110 completes across configured countries")).toBeVisible();
     await expect(page.getByText("45 / 110", { exact: true })).toBeVisible();
     await expect(page.getByRole("row").filter({ hasText: "South Africa" })).toContainText("25");
+    await expect(page.getByRole("row").filter({ hasText: "South Africa" })).toContainText("PRJ-1048-ZA-31");
   });
 
   test("supplier link dialog exposes separate live and test links by country", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const countryLinks = [
+      { countryCode: "ZA", projectId: "PRJ-1048-ZA-31", liveLink: "/l/assignment/za?arid={{respondent_id}}", testLink: "/l/assignment/za?arid={{respondent_id}}&mode=test" },
+      { countryCode: "NG", projectId: "PRJ-1048-NG-32", liveLink: "/l/assignment/ng?arid={{respondent_id}}", testLink: "/l/assignment/ng?arid={{respondent_id}}&mode=test" },
+    ];
     await page.route("**/api/projects/PRJ-1048/suppliers", async (route) => {
       const response = await route.fetch();
       const json = await response.json();
-      const countryLinks = [
-        { countryCode: "ZA", liveLink: "/l/assignment/za?arid={{respondent_id}}", testLink: "/l/assignment/za?arid={{respondent_id}}&mode=test" },
-        { countryCode: "NG", liveLink: "/l/assignment/ng?arid={{respondent_id}}", testLink: "/l/assignment/ng?arid={{respondent_id}}&mode=test" },
-      ];
       await route.fulfill({ response, json: { ...json, data: json.data.map((supplier: Record<string, unknown>) => ({ ...supplier, liveLink: "", testLink: "", countryLinks })) } });
     });
     await page.goto("/projects/PRJ-1048", { waitUntil: "domcontentloaded" });
     await waitForHydration(page);
     await page.getByRole("button", { name: "Links", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "CPX Research links" });
-    for (const country of ["ZA", "NG"]) {
+    for (const { countryCode: country, projectId } of countryLinks) {
       const card = dialog.getByRole("article").filter({ has: page.getByRole("heading", { name: country, exact: true }) });
+      await expect(card.getByText(projectId, { exact: true })).toBeVisible();
       const liveTemplate = `/l/assignment/${country.toLowerCase()}?arid={{respondent_id}}`;
       await expect(card.getByText(liveTemplate, { exact: true })).toBeVisible();
       await expect(card.getByText("mode=test", { exact: false })).toBeVisible();
@@ -100,6 +104,24 @@ test.describe("Country market configuration", () => {
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(liveTemplate);
       await card.getByRole("button", { name: "Copy test", exact: true }).click();
       expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(new RegExp(`/l/assignment/${country.toLowerCase()}\\?arid=ROP-TEST-[a-f0-9-]+&mode=test$`));
+    }
+
+    await page.route(/\/api\/projects\?/, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const project = json.data.find((item: { id: string }) => item.id === "PRJ-1048");
+      await route.fulfill({ response, json: { ...json, data: [{ ...project, marketProjectIds: countryLinks.map((link) => link.projectId) }] } });
+    });
+    await page.goto("/projects", { waitUntil: "domcontentloaded" });
+    await waitForHydration(page);
+    const projectIds = page.getByRole("button", { name: /PRJ-1048-ZA-31.*PRJ-1048-NG-32/ });
+    await expect(projectIds).toBeVisible();
+    await projectIds.click();
+    await page.getByRole("button", { name: "URLs" }).click();
+    const centerDialog = page.getByRole("dialog");
+    for (const { projectId, liveLink } of countryLinks) {
+      const card = centerDialog.getByRole("article").filter({ hasText: projectId });
+      await expect(card.getByText(liveLink, { exact: true })).toBeVisible();
     }
   });
 });

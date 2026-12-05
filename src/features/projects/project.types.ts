@@ -1,8 +1,9 @@
 export type ProjectStatus = "PENDING" | "LIVE" | "PAUSED" | "ID_SUBMITTED" | "INVOICED" | "CLOSED";
 
-export type CountrySurveyLinks = { countryCode: string; liveLink: string; testLink: string };
+export type CountrySurveyLinks = { countryCode: string; projectId: string; liveLink: string; testLink: string };
 export type ProjectMarket = {
   id?: string;
+  projectId?: string;
   countryCode: string;
   languageCode: string;
   targetQuota: number;
@@ -22,6 +23,7 @@ export interface Project {
   clientPo: string;
   market: string;
   marketCountryCode?: string;
+  marketProjectIds?: string[];
   marketCount?: number;
   hasCountrySurveyLinks?: boolean;
   type: string;

@@ -35,7 +35,7 @@ function mockDatabase({ projectStatus = "LIVE", assignmentStatus = "ACTIVE" } = 
     const path = url.pathname;
     state.paths.push(path);
     if (path.endsWith("/routing_hits")) { state.hits.push(JSON.parse(init.body)); return new Response(null, { status: 201 }); }
-    if (path.endsWith("/rpc/ingest_survey_event")) { state.events.push(JSON.parse(init.body)); return Response.json([{ session_id: attemptId, event_id: crypto.randomUUID(), created: true }]); }
+    if (/\/rpc\/ingest_survey_event(?:_v2)?$/.test(path)) { state.events.push(JSON.parse(init.body)); return Response.json([{ session_id: attemptId, event_id: crypto.randomUUID(), created: true }]); }
     if (path.endsWith("/rpc/reserve_project_quota")) return Response.json([{ allowed: true, reservation_id: "reservation-1" }]);
     if (path.endsWith("/rpc/capture_session_network_context")) return Response.json(null);
     if (path.endsWith("/suppliers")) return Response.json([supplier]);

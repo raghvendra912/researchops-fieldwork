@@ -5,9 +5,11 @@ import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../../src/features/auth/AuthProvider";
 import { projects as demoProjects } from "../../src/features/projects/mockProjects";
 import type { Project, ProjectStatus } from "../../src/features/projects/project.types";
+import { visibleProjectIds } from "../../src/features/projects/project-id";
 import { projectsToCsv } from "../../src/features/projects/project-export";
 import { buildFieldworkWorkbook, type FieldworkSession, type FieldworkSpecification } from "../../src/features/projects/fieldwork-workbook";
 import { apiRequest } from "../../src/lib/api";
+import { createSupplierTestUrl } from "../../worker/domain/routing-links";
 
 type ManagerFacet = { value: string; label: string };
 type ProjectFacets = { clients: string[]; managers: ManagerFacet[]; salesPeople: ManagerFacet[]; types: string[]; statuses: ProjectStatus[] };
@@ -180,9 +182,9 @@ export function ProjectCenter() {
     }
   }
 
-  async function copySupplierLink(key: string, link?: string) {
+  async function copySupplierLink(key: string, link?: string, test = false) {
     if (!link) return;
-    await navigator.clipboard.writeText(link);
+    await navigator.clipboard.writeText(test ? createSupplierTestUrl(link).url : link);
     setCopiedLink(key);
     window.setTimeout(() => setCopiedLink((current) => current === key ? "" : current), 1800);
   }
@@ -190,7 +192,7 @@ export function ProjectCenter() {
   function downloadSupplierCsv() {
     if (!linkProject || supplierLinks.length === 0) return;
     const headers = ["Project ID", "Project Name", "Supplier", "Status", "Supplier Project ID", "Target Quota", "CPI", "Live Starts", "Reached Client", "Completes", "Terminates", "Quota Full", "Quality Terminates", "Incidence Rate", "Conversion Rate", "Cost", "Test Starts", "Test Completes", "Test Terminates", "Test Quota Full", "Test Quality Terminates", "Test Link", "Live Link"];
-    const rows = supplierLinks.map((item) => [displayProjectId(linkProject), linkProject.name, item.supplierName, item.status, item.supplierProjectId, item.targetQuota, item.supplierCpi, item.starts ?? 0, item.reached ?? 0, item.completes ?? 0, item.terminates ?? 0, item.overQuota ?? 0, item.qualityTerm ?? 0, item.incidenceRate ?? 0, item.conversionRate ?? 0, item.cost ?? 0, item.testStarts ?? 0, item.testCompletes ?? 0, item.testTerminates ?? 0, item.testOverQuota ?? 0, item.testQualityTerm ?? 0, item.countryLinks?.length ? item.countryLinks.map((links) => links.countryCode + " " + links.testLink).join("\n") : item.testLink ?? "", item.countryLinks?.length ? item.countryLinks.map((links) => links.countryCode + " " + links.liveLink).join("\n") : item.liveLink ?? ""]);
+    const rows = supplierLinks.map((item) => [visibleProjectIds(linkProject).join(" | "), linkProject.name, item.supplierName, item.status, item.supplierProjectId, item.targetQuota, item.supplierCpi, item.starts ?? 0, item.reached ?? 0, item.completes ?? 0, item.terminates ?? 0, item.overQuota ?? 0, item.qualityTerm ?? 0, item.incidenceRate ?? 0, item.conversionRate ?? 0, item.cost ?? 0, item.testStarts ?? 0, item.testCompletes ?? 0, item.testTerminates ?? 0, item.testOverQuota ?? 0, item.testQualityTerm ?? 0, item.countryLinks?.length ? item.countryLinks.map((links) => `${links.projectId} ${links.testLink}`).join("\n") : item.testLink ?? "", item.countryLinks?.length ? item.countryLinks.map((links) => `${links.projectId} ${links.liveLink}`).join("\n") : item.liveLink ?? ""]);
     const csv = [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const anchor = document.createElement("a"); anchor.href = url; anchor.download = `${linkProject.id}-supplier-stats-links.csv`; document.body.append(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
@@ -293,7 +295,7 @@ export function ProjectCenter() {
             <tbody>
               {projects.map((project) => (
                 <tr key={project.id}>
-                  <td><button className="project-code project-supplier-trigger" type="button" onClick={() => void openSupplierLinks(project, "stats")}>{displayProjectId(project)}</button></td>
+                  <td><button className="project-code project-supplier-trigger" type="button" onClick={() => void openSupplierLinks(project, "stats")}><span className="project-id-list">{visibleProjectIds(project).map((id) => <span key={id}>{id}</span>)}</span></button></td>
                   <td className="project-name-cell"><Link className="project-name-link" href={`/projects/${project.id}`}>{project.name}</Link><span>{project.client} · {project.market} · {project.type}</span></td>
                   {trafficView === "live" ? <>{meta.fullPortfolio ? <><td>{project.clientCode || "—"}</td><td>{project.clientPo || "—"}</td></> : null}<td>{project.starts.toLocaleString()}</td><td>{project.reached.toLocaleString()}</td><td className="number-muted">{project.l24}</td><td><strong>{project.completes.toLocaleString()}</strong>/{project.quota?.toLocaleString() ?? "—"}</td><td>{project.terminates}</td><td className="number-muted">{project.overQuota}</td><td className="number-muted">{project.qualityTerm}</td><td>{Math.round(project.abandonRate)}%</td><td className="rate">{Math.round(project.incidenceRate)}%</td><td>{project.starts ? Math.round(100 * project.completes / project.starts) : 0}%</td>{meta.fullPortfolio ? <td>{new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(project.cpi)}</td> : null}</> : <><td>{project.testStarts ?? 0}</td><td>{project.testCompletes ?? 0}</td><td>{project.testTerminates ?? 0}</td><td>{project.testOverQuota ?? 0}</td><td>{project.testQualityTerm ?? 0}</td><td className="rate">{Math.round(testIncidence(project))}%</td></>}
                   <td><span className={`status-pill status-${project.status}`}>{statusLabel(project.status)}</span></td>
@@ -321,7 +323,7 @@ export function ProjectCenter() {
 
       {actionProject ? <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setActionProject(null); }}>
         <section aria-modal="true" className="panel links-modal project-action-modal" role="dialog" aria-labelledby="project-action-title">
-          <div className="section-head"><div><div className="eyebrow">Project actions</div><h2 id="project-action-title">{actionProject.name}</h2><p>{displayProjectId(actionProject)} · choose what you want to open or download</p></div><button className="button small ghost" type="button" onClick={() => setActionProject(null)}>Close</button></div>
+          <div className="section-head"><div><div className="eyebrow">Project actions</div><h2 id="project-action-title">{actionProject.name}</h2><p>{visibleProjectIds(actionProject).join(", ")} · choose what you want to open or download</p></div><button className="button small ghost" type="button" onClick={() => setActionProject(null)}>Close</button></div>
           <div className="project-action-grid">
             <Link className="project-action-card" href={`/projects/${actionProject.id}`} onClick={() => setActionProject(null)}><strong>Open Project</strong><span>Open complete project details and configuration.</span><b aria-hidden="true">→</b></Link>
             <button className="project-action-card" type="button" onClick={() => { const project = actionProject; setActionProject(null); void openSupplierLinks(project, "stats"); }}><strong>Supplier View</strong><span>Compare assigned supplier delivery statistics.</span><b aria-hidden="true">→</b></button>
@@ -333,11 +335,11 @@ export function ProjectCenter() {
 
       {linkProject ? <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setLinkProject(null); }}>
         <section aria-modal="true" className="panel links-modal project-supplier-links-modal" role="dialog" aria-labelledby="project-supplier-links-title">
-          <div className="section-head"><div><div className="eyebrow">{supplierPopupView === "stats" ? "Suppliers view" : "Project supplier URLs"}</div><h2 id="project-supplier-links-title">{linkProject.name}</h2><p>{displayProjectId(linkProject)} · {supplierPopupView === "stats" ? `${supplierLinks.length} assigned supplier${supplierLinks.length === 1 ? "" : "s"} compared across delivery metrics` : "complete masked Test and Live routing links"}</p></div><div className="row-actions">{supplierPopupView === "stats" ? <><button className="button small ghost" type="button" disabled={linksLoading || supplierLinks.length === 0} onClick={downloadSupplierCsv}>Download CSV</button><button className="button small ghost" type="button" disabled={linksLoading || supplierLinks.length === 0} onClick={() => setSupplierPopupView("links")}>URLs</button></> : <button className="button small ghost" type="button" onClick={() => setSupplierPopupView("stats")}>Stats</button>}<button className="button small ghost" type="button" onClick={() => setLinkProject(null)}>Close</button></div></div>
+          <div className="section-head"><div><div className="eyebrow">{supplierPopupView === "stats" ? "Suppliers view" : "Project supplier URLs"}</div><h2 id="project-supplier-links-title">{linkProject.name}</h2><p>{linkProject.id} · {supplierPopupView === "stats" ? `${supplierLinks.length} assigned supplier${supplierLinks.length === 1 ? "" : "s"} compared across delivery metrics` : "complete masked Test and Live routing links"}</p></div><div className="row-actions">{supplierPopupView === "stats" ? <><button className="button small ghost" type="button" disabled={linksLoading || supplierLinks.length === 0} onClick={downloadSupplierCsv}>Download CSV</button><button className="button small ghost" type="button" disabled={linksLoading || supplierLinks.length === 0} onClick={() => setSupplierPopupView("links")}>URLs</button></> : <button className="button small ghost" type="button" onClick={() => setSupplierPopupView("stats")}>Stats</button>}<button className="button small ghost" type="button" onClick={() => setLinkProject(null)}>Close</button></div></div>
           {linksLoading ? <div className="auth-loading">Loading suppliers…</div> : null}
           {linksError ? <div className="form-error data-error" role="alert">{linksError}</div> : null}
           {!linksLoading && !linksError && supplierPopupView === "stats" ? <SupplierStatsMatrix assignments={supplierLinks} /> : null}
-          {!linksLoading && !linksError && supplierPopupView === "links" ? <div className="project-supplier-link-list">{supplierLinks.flatMap((assignment) => assignment.countryLinks?.length ? assignment.countryLinks.map((links) => ({ ...assignment, ...links })) : [{ ...assignment, countryCode: "" }]).map((assignment, index) => <article className="project-supplier-link-row" key={`${assignment.supplierName}-${index}`}><div className="project-supplier-link-name"><strong>{index + 1}. {assignment.supplierName}{assignment.countryCode ? " ? " + assignment.countryCode : ""}</strong><span className={`status-pill status-${assignment.status}`}>{assignment.status}</span></div><div className="project-supplier-link-value"><span>Test link</span><code>{assignment.testLink ?? "Unavailable"}</code><button className="button small ghost" disabled={!assignment.testLink} type="button" onClick={() => void copySupplierLink(`${index}-test`, assignment.testLink)}>{copiedLink === `${index}-test` ? "Copied" : "Copy test"}</button></div><div className="project-supplier-link-value"><span>Live link</span><code>{assignment.liveLink ?? "Unavailable"}</code><button className="button small ghost" disabled={!assignment.liveLink} type="button" onClick={() => void copySupplierLink(`${index}-live`, assignment.liveLink)}>{copiedLink === `${index}-live` ? "Copied" : "Copy live"}</button></div></article>)}{supplierLinks.length === 0 ? <div className="empty-state">No suppliers are assigned to this project.</div> : null}</div> : null}
+          {!linksLoading && !linksError && supplierPopupView === "links" ? <div className="project-supplier-link-list">{supplierLinks.flatMap((assignment) => assignment.countryLinks?.length ? assignment.countryLinks.map((links) => ({ ...assignment, ...links })) : [{ ...assignment, projectId: "" }]).map((assignment, index) => <article className="project-supplier-link-row" key={`${assignment.supplierName}-${index}`}><div className="project-supplier-link-name"><strong>{assignment.supplierName}{assignment.projectId ? ` · ${assignment.projectId}` : ""}</strong><span className={`status-pill status-${assignment.status}`}>{assignment.status}</span></div><div className="project-supplier-link-value"><span>Test link</span><code>{assignment.testLink ?? "Unavailable"}</code><button className="button small ghost" disabled={!assignment.testLink} type="button" onClick={() => void copySupplierLink(`${index}-test`, assignment.testLink, true)}>{copiedLink === `${index}-test` ? "Copied" : "Copy test"}</button></div><div className="project-supplier-link-value"><span>Live link</span><code>{assignment.liveLink ?? "Unavailable"}</code><button className="button small ghost" disabled={!assignment.liveLink} type="button" onClick={() => void copySupplierLink(`${index}-live`, assignment.liveLink)}>{copiedLink === `${index}-live` ? "Copied" : "Copy live"}</button></div></article>)}{supplierLinks.length === 0 ? <div className="empty-state">No suppliers are assigned to this project.</div> : null}</div> : null}
         </section>
       </div> : null}
     </div>
@@ -378,10 +380,6 @@ function statusLabel(status: ProjectStatus) {
   return status.toLowerCase().replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-function displayProjectId(project: Project) {
-  const market = project.marketCountryCode;
-  return market && !project.id.endsWith(`-${market}`) ? `${project.id}-${market}` : project.id;
-}
 
 function shortDate(value?: string) {
   if (!value || Number.isNaN(new Date(value).getTime())) return "—";

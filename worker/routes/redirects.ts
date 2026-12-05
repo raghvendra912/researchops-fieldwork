@@ -152,6 +152,11 @@ export async function recordEvent(request: Request, env: RedirectEnv, supplier: 
   return ingestNormalizedEvent({ organizationId: supplier.organization_id, projectCode, supplierId: supplier.id, respondentRef, eventType, providerTransactionId: `${eventType}:${respondentRef}`, isTest, metadata: { ...metadata, source, isTest, deviceType: deviceType(request), browserType: browserType(request), osType: operatingSystem(request), ...context } }, env);
 }
 
+export async function recordedOutcome(response: Response, requestedEvent: string) {
+  const result = await response.json() as { data?: { eventType?: string } };
+  return result.data?.eventType ?? requestedEvent;
+}
+
 const SUPPLIER_COLUMNS = "id,organization_id,status,redirect_mode,complete_url,terminate_url,quota_full_url,security_terminate_url";
 
 async function supplierByToken(env: RedirectEnv, token: string) {
@@ -314,7 +319,7 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       const markets = project.project_markets ?? [];
       const configuredMarkets = markets.filter((market) => market.survey_url);
       const boundMarket = assignmentRoute?.marketId
-        ? configuredMarkets.find((market) => market.id === assignmentRoute.marketId)
+        ? markets.find((market) => market.id === assignmentRoute.marketId)
         : markets.length === 1 ? configuredMarkets[0] : undefined;
       if ((assignmentRoute?.marketId || (configuredMarkets.length > 0 && markets.length > 1)) && !boundMarket) {
         trace.decision = "INVALID";
@@ -394,7 +399,8 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
         if (reservationId) await serviceRpc(env, "release_quota_reservation", { p_reservation_id: reservationId }).catch(() => []);
         return entryConflict(startBody?.code) ?? help("The respondent session could not be started", 502, { stage: routingStage });
       }
-      const surveyTemplate = boundMarket?.survey_url ?? (isTest ? project.test_survey_url || project.survey_url : project.survey_url);
+      const liveSurveyTemplate = boundMarket?.survey_url ?? project.survey_url;
+      const surveyTemplate = isTest ? project.test_survey_url || liveSurveyTemplate : liveSurveyTemplate;
       // Network-context capture, the open-HIGH-flag check and the outcome-token read depend only on
       // the session id, not on each other (capture does not raise fraud flags), so they overlap.
       // The two reads are only started when the code below is going to need them, and their failures
@@ -488,7 +494,8 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       trace.organizationId = outcomeSupplier.organization_id; trace.supplierId = outcomeSupplier.id; trace.respondentRef = outcomeSession.respondent_ref; trace.sessionId = (outcomeSession as unknown as { id?: string }).id;
       const terminalStatuses = new Set(["COMPLETE", "TERMINATE", "QUOTA_FULL", "QUALITY_TERMINATE", "ABANDON"]);
       const expectedEvent = outcomes[outcomeRoute.outcome].eventType;
-      if (terminalStatuses.has(outcomeSession.status) && outcomeSession.status !== expectedEvent) return help(`This respondent is already recorded as ${outcomeSession.status.toLowerCase().replaceAll("_", " ")}`, 409);
+      const maybeLateCompleteReplay = expectedEvent === "COMPLETE" && outcomeSession.status === "QUOTA_FULL" && !outcomeSession.is_test;
+      if (terminalStatuses.has(outcomeSession.status) && outcomeSession.status !== expectedEvent && !maybeLateCompleteReplay) return help(`This respondent is already recorded as ${outcomeSession.status.toLowerCase().replaceAll("_", " ")}`, 409);
       const reasonCode = expectedEvent === "TERMINATE" ? "CLIENT_TERMINATE" : expectedEvent === "QUOTA_FULL" ? "QUOTA_FULL" : expectedEvent === "QUALITY_TERMINATE" ? "QUALITY_REJECT" : undefined;
       let returnVerification: string | undefined;
       if (outcomeSession.status !== expectedEvent) {
@@ -498,12 +505,13 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
         returnVerification = check.verification;
       }
       const result = await recordEvent(request, env, outcomeSupplier, outcomeProject.project_code, outcomeSession.respondent_ref, expectedEvent, "client-outcome", outcomeSession.is_test, { ...(reasonCode ? { reasonCode } : {}), ...(returnVerification ? { returnVerification } : {}) });
-      if (!result.ok) return help("The respondent outcome could not be recorded", 502, { stage: "respondent outcome" });
+      if (!result.ok) return help("The respondent outcome could not be recorded", result.status === 409 ? 409 : 502, { stage: "respondent outcome" });
       if (quotaReservationId) await serviceRpc(env, "release_quota_reservation", { p_reservation_id: quotaReservationId }).catch(() => []);
-      const target = outcomeSupplier[outcomes[outcomeRoute.outcome].field];
-      const supplierReturn = typeof target === "string" && target ? standardSupplierRedirect(target, outcomeProject.project_code, outcomeSession.respondent_ref, expectedEvent) : undefined;
+      const eventType = await recordedOutcome(result, expectedEvent);
+      const target = outcomeSupplier[eventType === "QUOTA_FULL" ? "quota_full_url" : outcomes[outcomeRoute.outcome].field];
+      const supplierReturn = typeof target === "string" && target ? standardSupplierRedirect(target, outcomeProject.project_code, outcomeSession.respondent_ref, eventType) : undefined;
       noteHandoff(trace, supplierReturn);
-      return outcomePage(expectedEvent, {}, supplierReturn);
+      return outcomePage(eventType, {}, supplierReturn);
     }
 
     const outcome = clientRoute!.outcome;
@@ -538,11 +546,13 @@ async function routeRedirect(request: Request, pathname: string, env: RedirectEn
       if (!check.ok) { trace.decision = "SECURITY"; return help(check.reason, check.status, { stage: routingStage }); }
       returnVerification = check.verification;
     }
-    const result = await recordEvent(request, env, supplier, projectCode, session.respondent_ref, eventType, "client-outcome", session.is_test, { ...(reasonCode ? { reasonCode } : {}), ...(returnVerification ? { returnVerification } : {}) }); if (!result.ok) return help("The respondent outcome could not be recorded", 502, { stage: "respondent outcome" });
-    const target = supplier[outcomes[outcome].field];
-    const supplierReturn = typeof target === "string" && target ? standardSupplierRedirect(target, projectCode, session.respondent_ref, outcomes[outcome].eventType) : undefined;
+    const result = await recordEvent(request, env, supplier, projectCode, session.respondent_ref, eventType, "client-outcome", session.is_test, { ...(reasonCode ? { reasonCode } : {}), ...(returnVerification ? { returnVerification } : {}) });
+    if (!result.ok) return help("The respondent outcome could not be recorded", result.status === 409 ? 409 : 502, { stage: "respondent outcome" });
+    const finalEvent = await recordedOutcome(result, eventType);
+    const target = supplier[finalEvent === "QUOTA_FULL" ? "quota_full_url" : outcomes[outcome].field];
+    const supplierReturn = typeof target === "string" && target ? standardSupplierRedirect(target, projectCode, session.respondent_ref, finalEvent) : undefined;
     noteHandoff(trace, supplierReturn);
-    return outcomePage(outcomes[outcome].eventType, { "set-cookie": routingSessionCookie(clientAttemptId, clientRoute!.token, true) }, supplierReturn);
+    return outcomePage(finalEvent, { "set-cookie": routingSessionCookie(clientAttemptId, clientRoute!.token, true) }, supplierReturn);
   } catch (error) {
     const id = requestId(request);
     safeLog("error", "redirect_failed", { requestId: id, path: pathname, stage: routingStage, error: error instanceof Error ? error.message : "Unknown redirect failure" });

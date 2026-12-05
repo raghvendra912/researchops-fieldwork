@@ -52,15 +52,15 @@ test("policy matrix: OFF accepts, HOLD flags unsigned, REJECT refuses, bad signa
   assert.equal(isValidClientSecretEnvName("CLIENT_x_SECRET"), false);
 });
 
-function mockWorld({ policy, sessionStatus = "REACHED_CLIENT" }) {
+function mockWorld({ policy, sessionStatus = "REACHED_CLIENT", recordedEvent }) {
   const state = { ingested: [], flagPatches: 0, status: sessionStatus };
-  const supplier = { id: "supplier-1", organization_id: "org-1", status: "ACTIVE", redirect_mode: "STATIC", complete_url: "https://supplier.example/c", terminate_url: null, quota_full_url: null, security_terminate_url: null };
+  const supplier = { id: "supplier-1", organization_id: "org-1", status: "ACTIVE", redirect_mode: "STATIC", complete_url: "https://supplier.example/c", terminate_url: null, quota_full_url: "https://supplier.example/quota", security_terminate_url: null };
   const session = () => ({ id: sessionId, respondent_ref: "SUP-1", is_test: false, status: state.status, projects: { project_code: "ROP-100", client_id: "client-1" }, project_suppliers: { suppliers: supplier } });
   globalThis.fetch = async (input, init) => {
     const url = new URL(input);
     if (url.pathname.endsWith("/survey_sessions")) return Response.json([session()]);
     if (url.pathname.endsWith("/clients")) return Response.json([{ id: "client-1", signing_secret_env: "CLIENT_ACME_SECRET", signed_return_policy: policy }]);
-    if (url.pathname.endsWith("/rpc/ingest_survey_event")) { state.ingested.push(JSON.parse(init.body)); return Response.json([{ session_id: sessionId, event_id: "evt-1", created: true }]); }
+    if (url.pathname.endsWith("/rpc/ingest_survey_event_v2")) { state.ingested.push(JSON.parse(init.body)); return Response.json([{ session_id: sessionId, event_id: "evt-1", created: true, event_type: recordedEvent }]); }
     if (url.pathname.endsWith("/fraud_flags")) { state.flagPatches += 1; return Response.json([{ id: "flag-1" }]); }
     throw new Error(`Unexpected route: ${url.pathname}`);
   };
@@ -151,6 +151,26 @@ test("server-to-server postback: valid signature records a VERIFIED complete and
     assert.equal(body.reconciled, true);
     assert.equal(state.flagPatches, 1);
     assert.equal(JSON.stringify(state.ingested[0]).includes("VERIFIED"), true);
+  } finally { globalThis.fetch = original; }
+});
+
+test("a late complete recorded as quota full uses the quota handoff and reports the same status for signed retries", async () => {
+  const original = globalThis.fetch;
+  try {
+    const state = mockWorld({ policy: "REJECT", recordedEvent: "QUOTA_FULL" });
+    const h = await signClientReturn(secret, sessionId, "complete");
+    const response = await outcomeRequest(`&h=${h}`);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.match(html, /https:\/\/supplier\.example\/quota/);
+    assert.doesNotMatch(html, /Survey completed/);
+
+    state.status = "QUOTA_FULL";
+    assert.equal((await outcomeRequest(`&h=${h}`)).status, 200);
+    const postback = await handleClientPostbackApi(await signedPostback({ rid: sessionId, status: "complete" }), "/api/postbacks/client-token-0001", baseEnv);
+    assert.equal(postback.status, 200);
+    assert.equal((await postback.json()).status, "QUOTA_FULL");
+    assert.equal(state.flagPatches, 0);
   } finally { globalThis.fetch = original; }
 });
 

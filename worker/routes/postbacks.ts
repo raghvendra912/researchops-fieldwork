@@ -8,7 +8,7 @@
 // signed with a secret the respondent never sees, it is the authoritative proof of an outcome:
 // any open UNVERIFIED_RETURN hold on that session is reconciled (dismissed) automatically.
 
-import { recordEvent, type SupplierRow } from "./redirects";
+import { recordEvent, recordedOutcome, type SupplierRow } from "./redirects";
 import { validSignature, type EventEnv } from "./events";
 import { isValidClientSecretEnvName } from "../domain/client-signing";
 import { serviceRows } from "../lib/supabase-read";
@@ -81,15 +81,17 @@ export async function handleClientPostbackApi(request: Request, pathname: string
     const project = session ? first(session.projects) : undefined;
     const supplier = session ? first(first(session.project_suppliers)?.suppliers) : undefined;
     if (!session || !project || project.client_id !== client.id || !supplier) return reply({ error: "Session not found" }, 404);
-    if (terminalStatuses.has(session.status) && session.status !== eventType) return reply({ error: `Session is already ${session.status}` }, 409);
+    const maybeLateCompleteReplay = eventType === "COMPLETE" && session.status === "QUOTA_FULL" && !session.is_test;
+    if (terminalStatuses.has(session.status) && session.status !== eventType && !maybeLateCompleteReplay) return reply({ error: `Session is already ${session.status}` }, 409);
 
     const reasonCode = eventType === "TERMINATE" ? "CLIENT_TERMINATE" : eventType === "QUOTA_FULL" ? "QUOTA_FULL" : eventType === "QUALITY_TERMINATE" ? "QUALITY_REJECT" : undefined;
     const result = await recordEvent(request, env, supplier, project.project_code, session.respondent_ref, eventType, "client-postback", session.is_test, { ...(reasonCode ? { reasonCode } : {}), returnVerification: "VERIFIED" });
-    if (!result.ok) return reply({ error: "The outcome could not be recorded" }, 502);
+    if (!result.ok) return reply({ error: "The outcome could not be recorded" }, result.status === 409 ? 409 : 502);
+    const finalEvent = await recordedOutcome(result, eventType);
 
     // A verified server-to-server complete reconciles any hold raised by an earlier unsigned browser return.
     let reconciled = false;
-    if (eventType === "COMPLETE") {
+    if (finalEvent === "COMPLETE") {
       const patch = await fetch(`${env.SUPABASE_URL}/rest/v1/fraud_flags?session_id=eq.${session.id}&rule_code=eq.UNVERIFIED_RETURN&status=eq.OPEN`, {
         method: "PATCH",
         headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, "content-type": "application/json", prefer: "return=representation" },
@@ -97,7 +99,7 @@ export async function handleClientPostbackApi(request: Request, pathname: string
       }).catch(() => null);
       reconciled = Boolean(patch?.ok && (await patch.json().catch(() => [])).length);
     }
-    return reply({ ok: true, rid: session.id, status: eventType, reconciled }, 200);
+    return reply({ ok: true, rid: session.id, status: finalEvent, reconciled }, 200);
   } catch (error) {
     safeLog("error", "client_postback_failed", { requestId: id, error: error instanceof Error ? error.message : "Unknown postback failure" });
     return reply({ error: "The postback could not be processed", reference: id }, 502);
